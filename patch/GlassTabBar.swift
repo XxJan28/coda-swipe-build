@@ -235,6 +235,23 @@ struct IOSMiniPlayerBar: View {
     }
 
     @EnvironmentObject private var player: PlayerService
+
+    // Apple Music-style swipe-to-switch: the current summary tracks the
+    // finger while the adjacent track peeks in from the side; releasing
+    // past the threshold springs it in and switches, otherwise it bounces
+    // back. `frozenTrack` shields the display from the track change that
+    // next()/previous() triggers mid-animation.
+    @State private var swipeOffset: CGFloat = 0
+    @State private var summaryWidth: CGFloat = 0
+    @State private var swipeAxis: SwipeAxis?
+    @State private var frozenTrack: Track?
+    @State private var previewTrack: Track?
+    @State private var isSettlingSwipe = false
+    @State private var swipeGeneration = 0
+    @State private var suppressTapUntil = Date.distantPast
+
+    private enum SwipeAxis { case horizontal, vertical }
+
     let presentation: Presentation
     /// Marks the bar as the Now Playing zoom source (bars that draw their own glass).
     var transitionNamespace: Namespace.ID? = nil
@@ -244,6 +261,14 @@ struct IOSMiniPlayerBar: View {
     var body: some View {
         playerBarSurface
             .simultaneousGesture(expandGesture)
+            .onChange(of: player.currentTrack?.id) { _ in
+                // Once the settle animation is done, the real current track
+                // takes over (covers FM's async advance and offline picks
+                // that differ from the preview).
+                guard !isSettlingSwipe, swipeAxis == nil else { return }
+                frozenTrack = nil
+                previewTrack = nil
+            }
     }
 
     @ViewBuilder
@@ -265,7 +290,7 @@ struct IOSMiniPlayerBar: View {
     private var content: some View {
         HStack(spacing: presentation.isInline ? 8 : 10) {
             Button(action: showNowPlaying) {
-                trackSummary
+                pagingSummary
             }
             .buttonStyle(.plain)
             .accessibilityLabel(nowPlayingAccessibilityLabel)
@@ -274,7 +299,7 @@ struct IOSMiniPlayerBar: View {
             if !presentation.isInline {
                 PlayerTransportButton(icon: "backward.fill", label: "上一首", size: controlIconSize,
                                       width: controlSize, tint: ink ?? PlayerControlAppearance.barTint, height: controlSize, disabled: player.isFMMode,
-                                      action: player.previous)
+                                      action: { guard !tapSuppressed else { return }; player.previous() })
                     .transition(presentation.drawsBackground ? .identity : .opacity)
             }
 
@@ -284,7 +309,7 @@ struct IOSMiniPlayerBar: View {
 
             if !presentation.isInline {
                 PlayerTransportButton(icon: "forward.fill", label: "下一首", size: controlIconSize,
-                                      width: controlSize, tint: ink ?? PlayerControlAppearance.barTint, height: controlSize, action: player.next)
+                                      width: controlSize, tint: ink ?? PlayerControlAppearance.barTint, height: controlSize, action: { guard !tapSuppressed else { return }; player.next() })
                     .transition(presentation.drawsBackground ? .identity : .opacity)
             }
         }
@@ -293,9 +318,54 @@ struct IOSMiniPlayerBar: View {
         .frame(maxWidth: .infinity)
     }
 
-    private var trackSummary: some View {
+    private var tapSuppressed: Bool { Date() < suppressTapUntil }
+
+    private var pageWidth: CGFloat { summaryWidth > 0 ? summaryWidth : 240 }
+
+    /// The summary as a two-page strip: current track at `swipeOffset`, the
+    /// adjacent track one page-width to the side it will enter from.
+    private var pagingSummary: some View {
+        ZStack(alignment: .leading) {
+            trackSummary(track: frozenTrack ?? player.currentTrack)
+                .offset(x: swipeOffset)
+            if let previewTrack, swipeOffset != 0 {
+                trackSummary(track: previewTrack)
+                    .offset(x: swipeOffset + (swipeOffset < 0 ? pageWidth : -pageWidth))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .clipped()
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { summaryWidth = geo.size.width }
+                    .onChange(of: geo.size.width) { summaryWidth = $0 }
+            }
+        )
+        .contentShape(Rectangle())
+    }
+
+    /// The track a swipe in this direction would land on, mirroring
+    /// PlaybackAdvancePlan (play-next list and FM feed included).
+    private func adjacentTrack(next: Bool) -> Track? {
+        if next {
+            if player.isFMMode { return player.fmUpcoming.first }
+            if let first = player.playNextList.first { return first }
+            let queue = player.activeQueue
+            let index = player.currentIndex + 1
+            if index < queue.count { return queue[index] }
+            if player.repeatMode == .all { return queue.first }
+            return nil
+        }
+        guard let index = PlaybackAdvancePlan.previousIndex(
+            queueCount: player.activeQueue.count, currentIndex: player.currentIndex,
+            isFM: player.isFMMode, repeatMode: player.repeatMode) else { return nil }
+        return player.activeQueue[index]
+    }
+
+    private func trackSummary(track: Track?) -> some View {
         HStack(spacing: presentation.isInline ? 8 : 10) {
-            CachedAsyncImage(url: player.currentTrack?.album.picUrl?.resizedImageURL(128))
+            CachedAsyncImage(url: track?.album.picUrl?.resizedImageURL(128))
                 .frame(
                     width: artworkSize,
                     height: artworkSize
@@ -304,14 +374,14 @@ struct IOSMiniPlayerBar: View {
                 .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(player.currentTrack?.name ?? String(localized: "未在播放"))
+                Text(track?.name ?? String(localized: "未在播放"))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(ink ?? .primary)
                     .lineLimit(1)
 
                 // The compact inline accessory has room for the title only.
                 if !presentation.isInline {
-                    Text(player.currentTrack?.artistNames ?? "Coda")
+                    Text(track?.artistNames ?? "Coda")
                         .font(.caption)
                         .foregroundStyle(ink.map { $0.opacity(0.6) } ?? .secondary)
                         .lineLimit(1)
@@ -339,26 +409,46 @@ struct IOSMiniPlayerBar: View {
         return "\(title)，\(artist)"
     }
 
-    /// One simultaneous drag for the whole bar: a clearly horizontal swipe
-    /// switches tracks (left = next, right = previous), an upward swipe
-    /// expands. Simultaneous so taps and the transport buttons keep working;
-    /// a swipe that starts on a button drags off it, which cancels its tap.
+    /// One simultaneous drag for the whole bar. Horizontal: Apple
+    /// Music-style paging — content follows the finger, the adjacent track
+    /// peeks in, release past the threshold springs in and switches,
+    /// otherwise it bounces back. Vertical: upward swipe expands.
+    /// Simultaneous so taps and the transport buttons keep working; a real
+    /// horizontal drag suppresses the tap that would fire on release.
     private var expandGesture: some Gesture {
         DragGesture(minimumDistance: 8)
-            .onEnded { value in
+            .onChanged { value in
+                guard player.hasCurrentTrack, !isSettlingSwipe else { return }
                 let width = value.translation.width
                 let height = value.translation.height
-                if player.hasCurrentTrack,
-                   abs(width) >= 50, abs(width) > abs(height) * 1.5 {
-                    if width < 0 {
-                        player.next()
-                    } else if !player.isFMMode {
-                        player.previous()
+                if swipeAxis == nil {
+                    guard max(abs(width), abs(height)) > 10 else { return }
+                    swipeAxis = abs(width) > abs(height) ? .horizontal : .vertical
+                    if swipeAxis == .horizontal {
+                        swipeGeneration += 1
+                        frozenTrack = player.currentTrack
                     }
+                }
+                guard swipeAxis == .horizontal else { return }
+                previewTrack = adjacentTrack(next: width < 0)
+                // Rubber-band when there is nowhere to go (queue end, FM
+                // previous) and past one full page.
+                var offset = width
+                if previewTrack == nil { offset = width * 0.35 }
+                if abs(offset) > pageWidth {
+                    offset = (offset > 0 ? 1 : -1) * (pageWidth + (abs(offset) - pageWidth) * 0.3)
+                }
+                swipeOffset = offset
+            }
+            .onEnded { value in
+                let axis = swipeAxis
+                swipeAxis = nil
+                if axis == .horizontal {
+                    endHorizontalSwipe(value)
                     return
                 }
                 // Diagonal drags that already read as horizontal never expand.
-                guard abs(height) >= abs(width) else { return }
+                guard abs(value.translation.height) >= abs(value.translation.width) else { return }
                 #if os(iOS)
                 guard NowPlayingPresentationMetrics.shouldExpandFromMiniPlayer(
                     translation: value.translation.height,
@@ -371,9 +461,58 @@ struct IOSMiniPlayerBar: View {
             }
     }
 
+    private func endHorizontalSwipe(_ value: DragGesture.Value) {
+        let width = value.translation.width
+        if abs(width) > 20 {
+            suppressTapUntil = Date().addingTimeInterval(0.45)
+        }
+        let goNext = width < 0
+        // A Qishui feed can load more even with no preview to show.
+        let canSwitch = previewTrack != nil
+            || (goNext && player.source.qishuiFeed?.hasMore == true)
+        let committed = canSwitch
+            && (abs(width) >= 50 || abs(value.predictedEndTranslation.width) >= 140)
+        swipeGeneration += 1
+        let generation = swipeGeneration
+        isSettlingSwipe = true
+        if committed {
+            withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
+                swipeOffset = goNext ? -pageWidth : pageWidth
+            }
+            if goNext { player.next() } else { player.previous() }
+        } else {
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                swipeOffset = 0
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+            guard generation == swipeGeneration else { return }
+            isSettlingSwipe = false
+            if committed {
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { swipeOffset = 0 }
+                // Hold the incoming track on screen until playback actually
+                // lands on it (FM advances asynchronously); onChange of the
+                // current track clears the freeze.
+                frozenTrack = player.currentTrack?.id == previewTrack?.id ? nil : previewTrack
+                previewTrack = nil
+                if frozenTrack != nil {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                        guard generation == swipeGeneration, swipeAxis == nil else { return }
+                        frozenTrack = nil
+                    }
+                }
+            } else {
+                frozenTrack = nil
+                previewTrack = nil
+            }
+        }
+    }
+
     private func showNowPlaying() {
         // The bar stays visible while idle; there is no player page to open yet.
-        guard player.hasCurrentTrack else { return }
+        guard player.hasCurrentTrack, !tapSuppressed else { return }
         #if os(iOS)
         if #available(iOS 18.0, *) {
             player.showNowPlaying = true
