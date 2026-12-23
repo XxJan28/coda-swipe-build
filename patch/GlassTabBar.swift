@@ -235,6 +235,7 @@ struct IOSMiniPlayerBar: View {
     }
 
     @EnvironmentObject private var player: PlayerService
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     // Apple Music-style swipe-to-switch: the current summary tracks the
     // finger while the adjacent track peeks in from the side; releasing
@@ -295,22 +296,37 @@ struct IOSMiniPlayerBar: View {
     private var content: some View {
         HStack(spacing: presentation.isInline ? 8 : 10) {
             Button(action: showNowPlaying) {
-                pagingSummary
+                MiniPlayerPagingSummary(
+                    currentTrack: frozenTrack ?? player.currentTrack,
+                    previewTrack: previewTrack,
+                    swipeOffset: swipeOffset,
+                    pageWidth: pageWidth,
+                    textWidth: $textWidth,
+                    artworkSize: artworkSize,
+                    isInline: presentation.isInline,
+                    ink: ink,
+                    reduceMotion: reduceMotion)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(nowPlayingAccessibilityLabel)
             .accessibilityHint("打开正在播放")
+            // Swipe is the only previous-track path now that the button is
+            // gone; VoiceOver needs an equivalent action.
+            .accessibilityAction(named: "上一首") { player.previous() }
+            .accessibilityAction(named: "下一首") { player.next() }
 
             // Two controls only (play/pause, next): the summary gets the
             // room the previous-track button used to take; swiping right
-            // still goes to the previous track.
-            PlayerPlayPauseButton(isPlaying: player.isPlaying, isLoading: player.showsPlaybackLoading,
-                                  size: controlIconSize, width: controlSize, tint: ink ?? PlayerControlAppearance.barTint,
-                                  height: controlSize, action: { guard !tapSuppressed else { return }; player.togglePlayPause() })
-
-            PlayerTransportButton(icon: "forward.fill", label: "下一首", size: controlIconSize,
-                                  width: controlSize, tint: ink ?? PlayerControlAppearance.barTint, height: controlSize, action: { guard !tapSuppressed else { return }; player.next() })
-                .transition(presentation.drawsBackground ? .identity : .opacity)
+            // still goes to the previous track. Extracted (and Equatable)
+            // so swipe-offset frames don't rebuild the buttons.
+            MiniPlayerControls(
+                isPlaying: player.isPlaying,
+                isLoading: player.showsPlaybackLoading,
+                tapSuppressed: tapSuppressed,
+                tint: ink ?? PlayerControlAppearance.barTint,
+                drawsBackground: presentation.drawsBackground,
+                spacing: presentation.isInline ? 8 : 10)
+            .equatable()
         }
         .padding(.horizontal, presentation.isInline ? 8 : 12)
         .padding(.vertical, presentation.isInline ? 3 : 6)
@@ -323,59 +339,6 @@ struct IOSMiniPlayerBar: View {
     /// itself so one page is exactly one container wide.
     @State private var textWidth: CGFloat = 0
     private var pageWidth: CGFloat { textWidth > 0 ? textWidth : 240 }
-
-    /// Cross-fade progress for the swipe: 0 at rest, 1 once the adjacent
-    /// page has fully taken over. Derived from `swipeOffset`, so the drag,
-    /// the spring settle and the bounce-back all fade in sync for free.
-    private var swipeProgress: CGFloat {
-        min(abs(swipeOffset) / pageWidth, 1)
-    }
-
-    /// Apple Music-style paging: the artwork stays in place and cross-fades
-    /// (current 1→0, adjacent 0→1 with drag progress), while the title and
-    /// artist form a horizontal paging strip — the outgoing page slides
-    /// out as the incoming page slides in, both fully fading through zero
-    /// so nothing ghosts at rest. At rest everything is fully opaque.
-    private var pagingSummary: some View {
-        HStack(spacing: presentation.isInline ? 8 : 10) {
-            ZStack {
-                artwork(track: frozenTrack ?? player.currentTrack)
-                    .opacity(previewTrack == nil ? 1 : 1 - Double(swipeProgress))
-                if let previewTrack, swipeOffset != 0 {
-                    artwork(track: previewTrack)
-                        .opacity(Double(swipeProgress))
-                }
-            }
-            .frame(width: artworkSize, height: artworkSize)
-
-            GeometryReader { geo in
-                let width = max(geo.size.width, 1)
-                HStack(spacing: 0) {
-                    textPage(track: previewTrack, width: width)
-                        .opacity(swipeOffset > 0 ? Double(swipeProgress) : 0)
-                    textPage(track: frozenTrack ?? player.currentTrack, width: width)
-                        .opacity(1 - Double(swipeProgress))
-                    textPage(track: previewTrack, width: width)
-                        .opacity(swipeOffset < 0 ? Double(swipeProgress) : 0)
-                }
-                .offset(x: -width + swipeOffset)
-                .onAppear { textWidth = width }
-                .onChange(of: width) { textWidth = $0 }
-            }
-            .frame(height: artworkSize)
-            .clipped()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-    }
-
-    /// One fixed-width page of the paging strip. The explicit width (not
-    /// maxWidth) is what keeps pages from overlapping or truncating
-    /// mid-slide: each page is exactly one container wide.
-    private func textPage(track: Track?, width: CGFloat) -> some View {
-        textSummary(track: track)
-            .frame(width: width, height: artworkSize, alignment: .leading)
-    }
 
     /// The track a swipe in this direction would land on, mirroring
     /// PlaybackAdvancePlan (play-next list and FM feed included).
@@ -395,43 +358,11 @@ struct IOSMiniPlayerBar: View {
         return player.activeQueue[index]
     }
 
-    private func artwork(track: Track?) -> some View {
-        CachedAsyncImage(url: track?.album.picUrl?.resizedImageURL(128))
-            .frame(
-                width: artworkSize,
-                height: artworkSize
-            )
-            .clipShape(RoundedRectangle(cornerRadius: artworkSize * 0.15, style: .continuous))
-            .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
-    }
-
-    private func textSummary(track: Track?) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(track?.name ?? String(localized: "未在播放"))
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(ink ?? .primary)
-                .lineLimit(1)
-
-            // The compact inline accessory has room for the title only.
-            if !presentation.isInline {
-                Text(track?.artistNames ?? "Coda")
-                    .font(.caption)
-                    .foregroundStyle(ink.map { $0.opacity(0.6) } ?? .secondary)
-                    .lineLimit(1)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
     /// Kept near 70% of the bar's height so the cover sits in the capsule
     /// instead of filling it edge to edge.
     private var artworkSize: CGFloat {
         presentation.isInline ? 26 : 34
     }
-
-    /// 36pt hit area with a `.title3`-sized (20pt) symbol.
-    private let controlSize: CGFloat = 36
-    private let controlIconSize: CGFloat = 20
 
     private var nowPlayingAccessibilityLabel: String {
         let title = player.currentTrack?.name ?? String(localized: "正在播放")
@@ -468,11 +399,14 @@ struct IOSMiniPlayerBar: View {
                 }
                 guard swipeAxis == .horizontal else { return }
                 let dragged = width - dragOrigin
-                previewTrack = adjacentTrack(next: dragged < 0)
+                // Only assign on change: reassigning every frame rebuilds
+                // the whole bar even when the preview is the same track.
+                let nextPreview = adjacentTrack(next: dragged < 0)
+                if nextPreview?.id != previewTrack?.id { previewTrack = nextPreview }
                 // Rubber-band when there is nowhere to go (queue end, FM
                 // previous) and past one full page.
                 var offset = dragged
-                if previewTrack == nil { offset = dragged * 0.35 }
+                if nextPreview == nil { offset = dragged * 0.35 }
                 if abs(offset) > pageWidth {
                     offset = (offset > 0 ? 1 : -1) * (pageWidth + (abs(offset) - pageWidth) * 0.3)
                 }
@@ -545,9 +479,11 @@ struct IOSMiniPlayerBar: View {
         let remaining = target - swipeOffset
         let velocity = abs(remaining) > 1
             ? Double((predicted - dragged) * 4 / remaining) : 0
-        let settle = Animation.interpolatingSpring(
-            mass: 1, stiffness: 260, damping: 32,
-            initialVelocity: min(max(velocity, -3), 8))
+        let settle: Animation = reduceMotion
+            ? .easeOut(duration: 0.15)
+            : .interpolatingSpring(
+                mass: 1, stiffness: 260, damping: 32,
+                initialVelocity: min(max(velocity, -3), 8))
         settlingTrack = committed ? previewTrack : nil
         pendingSwitch = committed ? goNext : nil
         let finish = { [self] in
@@ -589,8 +525,12 @@ struct IOSMiniPlayerBar: View {
         } else {
             withAnimation(settle) { swipeOffset = target }
         }
-        // 兜底：旧系统没有完成回调，新系统回调也可能丢失。
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { finish() }
+        // 兜底：iOS 16 没有完成回调，0.6s 定时收尾；iOS 17+ 只信回调，
+        // 兜底延到 1.2s（弹簧尾巴早已结束，不会截断动画），只防视图
+        // 消失导致回调丢失时切歌悬空。finish 有 generation 守卫，先到生效。
+        let fallbackDelay: TimeInterval
+        if #available(iOS 17.0, macOS 14.0, *) { fallbackDelay = 1.2 } else { fallbackDelay = 0.6 }
+        DispatchQueue.main.asyncAfter(deadline: .now() + fallbackDelay) { finish() }
     }
 
     private func showNowPlaying() {
@@ -607,6 +547,139 @@ struct IOSMiniPlayerBar: View {
         #else
         withAnimation(AppAnimation.smooth) { player.showNowPlaying = true }
         #endif
+    }
+}
+
+
+/// Paging summary (artwork cross-fade + title/artist strip), extracted so
+/// swipe-offset frames only rebuild this subtree, not the whole bar.
+/// Only the incoming adjacent page is rendered (two pages total, not
+/// three); its side flips with the offset sign, invisible at offset 0
+/// where its opacity is 0.
+private struct MiniPlayerPagingSummary: View {
+    let currentTrack: Track?
+    let previewTrack: Track?
+    let swipeOffset: CGFloat
+    let pageWidth: CGFloat
+    @Binding var textWidth: CGFloat
+    let artworkSize: CGFloat
+    let isInline: Bool
+    let ink: Color?
+    let reduceMotion: Bool
+
+    /// Cross-fade progress: 0 at rest, 1 once the adjacent page has fully
+    /// taken over. Derived from `swipeOffset`, so drag, spring settle and
+    /// bounce-back all fade in sync for free.
+    private var swipeProgress: CGFloat {
+        min(abs(swipeOffset) / pageWidth, 1)
+    }
+
+    var body: some View {
+        HStack(spacing: isInline ? 8 : 10) {
+            ZStack {
+                artwork(track: currentTrack)
+                    // Reduce Motion: no cross-fade, cover swaps at settle.
+                    .opacity(reduceMotion || previewTrack == nil ? 1 : 1 - Double(swipeProgress))
+                if let previewTrack, swipeOffset != 0, !reduceMotion {
+                    artwork(track: previewTrack)
+                        .opacity(Double(swipeProgress))
+                }
+            }
+            .frame(width: artworkSize, height: artworkSize)
+
+            GeometryReader { geo in
+                let width = max(geo.size.width, 1)
+                ZStack(alignment: .leading) {
+                    textPage(track: currentTrack, width: width)
+                        .opacity(1 - Double(swipeProgress))
+                        .offset(x: swipeOffset)
+                    if let previewTrack, swipeOffset != 0 {
+                        textPage(track: previewTrack, width: width)
+                            .opacity(Double(swipeProgress))
+                            .offset(x: swipeOffset + (swipeOffset < 0 ? width : -width))
+                    }
+                }
+                .onAppear { textWidth = width }
+                .onChange(of: width) { textWidth = $0 }
+            }
+            .frame(height: artworkSize)
+            .clipped()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    /// One fixed-width page of the paging strip. The explicit width (not
+    /// maxWidth) is what keeps pages from overlapping or truncating
+    /// mid-slide: each page is exactly one container wide.
+    private func textPage(track: Track?, width: CGFloat) -> some View {
+        textSummary(track: track)
+            .frame(width: width, height: artworkSize, alignment: .leading)
+    }
+
+    private func artwork(track: Track?) -> some View {
+        CachedAsyncImage(url: track?.album.picUrl?.resizedImageURL(128))
+            .frame(width: artworkSize, height: artworkSize)
+            .clipShape(RoundedRectangle(cornerRadius: artworkSize * 0.15, style: .continuous))
+            .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
+    }
+
+    private func textSummary(track: Track?) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(track?.name ?? String(localized: "未在播放"))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(ink ?? .primary)
+                .lineLimit(1)
+                // Bar height is fixed; let AX sizes shrink instead of clip.
+                .minimumScaleFactor(0.7)
+
+            // The compact inline accessory has room for the title only.
+            if !isInline {
+                Text(track?.artistNames ?? "Coda")
+                    .font(.caption)
+                    .foregroundStyle(ink.map { $0.opacity(0.6) } ?? .secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Play/pause + next, extracted and Equatable so swipe frames skip it.
+/// 44pt hit area (HIG minimum) with negative padding keeping the old
+/// 36pt layout footprint, so the bar's height and text width don't move.
+private struct MiniPlayerControls: View, Equatable {
+    let isPlaying: Bool
+    let isLoading: Bool
+    let tapSuppressed: Bool
+    let tint: Color
+    let drawsBackground: Bool
+    let spacing: CGFloat
+
+    @EnvironmentObject private var player: PlayerService
+
+    static func == (lhs: MiniPlayerControls, rhs: MiniPlayerControls) -> Bool {
+        lhs.isPlaying == rhs.isPlaying
+            && lhs.isLoading == rhs.isLoading
+            && lhs.tapSuppressed == rhs.tapSuppressed
+            && lhs.tint == rhs.tint
+            && lhs.drawsBackground == rhs.drawsBackground
+            && lhs.spacing == rhs.spacing
+    }
+
+    var body: some View {
+        HStack(spacing: spacing) {
+            PlayerPlayPauseButton(isPlaying: isPlaying, isLoading: isLoading,
+                                  size: 20, width: 44, tint: tint,
+                                  height: 44, action: { guard !tapSuppressed else { return }; player.togglePlayPause() })
+                .padding(-4)
+
+            PlayerTransportButton(icon: "forward.fill", label: "下一首", size: 20,
+                                  width: 44, tint: tint, height: 44, action: { guard !tapSuppressed else { return }; player.next() })
+                .padding(-4)
+                .transition(drawsBackground ? .identity : .opacity)
+        }
     }
 }
 
