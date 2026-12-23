@@ -53,9 +53,16 @@ final class QueuePrefetcher {
     private var windowBytes: Int64 = 0
     private var visitedTrackIDs: Set<Int> = []
     private var windowStopped = false
-    /// Buffering holds the window: no new song is started, but nothing is
-    /// thrown away either, so a seek or a song change does not restart it.
+    /// Buffering holds the window: no new song is started and the transfer
+    /// in flight pauses (keeping resume data), but nothing is thrown away
+    /// either, so a seek or a song change does not restart it.
     private var held = false
+    private var activeTransfer: CappedDownload.PausableFile?
+    private var activeInjectedTask: Task<(URL, URLResponse), Error>?
+    private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
+    /// Pauses and resumes this window has made; logged for the run log.
+    private(set) var pauseCount = 0
+    private(set) var resumeCount = 0
     private var resolutions: [ResolutionKey: Resolution] = [:]
     private(set) var completedTrackIDs: [Int] = []
 
@@ -110,6 +117,8 @@ final class QueuePrefetcher {
         pendingDownloadTrackIDs = pending
         let released = self.held && !held
         self.held = held
+        if held { pauseActiveTransfer() }
+        if released { wakeReleaseWaiters() }
         if next == request {
             // An active worker rechecks eligibility after its current song.
             // An idle window resumes with its original byte/track accounting.
@@ -133,6 +142,7 @@ final class QueuePrefetcher {
         request = nil
         worker?.cancel()
         worker = nil
+        wakeReleaseWaiters()
         preResolveTasks.forEach { $0.cancel() }
         preResolveTasks = []
     }
@@ -147,6 +157,28 @@ final class QueuePrefetcher {
     }
 
     private func isCurrent(_ ticket: Int) -> Bool { ticket == generation && !Task.isCancelled }
+
+    private func pauseActiveTransfer() {
+        if activeTransfer != nil || activeInjectedTask != nil { pauseCount += 1 }
+        activeTransfer?.pause()
+        activeInjectedTask?.cancel()
+    }
+
+    private func wakeReleaseWaiters() {
+        let waiters = releaseWaiters
+        releaseWaiters = []
+        waiters.forEach { $0.resume() }
+    }
+
+    /// Waits out buffering. The song in hand keeps its place and its
+    /// resume data; a replaced queue wakes the waiter to give up.
+    private func waitWhileHeld(ticket: Int) async throws {
+        while held {
+            guard isCurrent(ticket) else { throw CancellationError() }
+            await withCheckedContinuation { releaseWaiters.append($0) }
+            guard isCurrent(ticket) else { throw CancellationError() }
+        }
+    }
 
     /// The song's answer: a recent one, the one already being asked for, or a
     /// new resolve that outlives the worker that started it.
@@ -375,16 +407,44 @@ final class QueuePrefetcher {
     }
 
     private func downloadWithFailover(_ request: URLRequest, limit: Int64, ticket: Int, canRetry: Bool = true) async throws -> (URL, URLResponse) {
-        do {
-            let result: (URL, URLResponse)
-            if let download {
-                result = try await download(request)
-            } else {
-                result = try await CappedDownload.file(request, session: .shared, limit: limit)
-            }
-            if let url = result.1.url { NeteaseCDNHost.markReachable(url) }
-            return result
-        } catch {
+        // One transfer object across pauses: its resume data is what keeps
+        // repeated buffering from downloading the song from the beginning.
+        let transfer = download == nil
+            ? CappedDownload.PausableFile(request: request, session: .shared, limit: limit) : nil
+        if let transfer { activeTransfer = transfer }
+        defer { if activeTransfer === transfer { activeTransfer = nil } }
+        while true {
+            try await waitWhileHeld(ticket: ticket)
+            do {
+                let result: (URL, URLResponse)
+                if let download {
+                    let task = Task { try await download(request) }
+                    activeInjectedTask = task
+                    result = try await withTaskCancellationHandler { try await task.value }
+                        onCancel: { task.cancel() }
+                    activeInjectedTask = nil
+                } else if let transfer {
+                    result = try await transfer.run()
+                } else {
+                    throw URLError(.unknown)
+                }
+                if let url = result.1.url { NeteaseCDNHost.markReachable(url) }
+                return result
+            } catch is CappedDownload.Paused {
+                // Buffering paused the transfer; wait for the release and
+                // continue from the resume data, not from the beginning.
+                resumeCount += 1
+                RunLog.info(.download, "预取暂停（缓冲），恢复后续传 resumeData=\(transfer?.hasResumeData ?? false) pauses=\(pauseCount) resumes=\(resumeCount)")
+                continue
+            } catch {
+                if activeInjectedTask != nil { activeInjectedTask = nil }
+                // An injected transfer has no resume data; buffering
+                // cancelled it, so it simply runs again after the release.
+                if held, isCurrent(ticket),
+                   error is CancellationError || (error as? URLError)?.code == .cancelled {
+                    resumeCount += 1
+                    continue
+                }
             // The async download API does not expose the response on failure.
             // A timeout could be mid-body, so only report definite connection
             // failures here rather than poisoning a host that already answered.
@@ -396,6 +456,7 @@ final class QueuePrefetcher {
             var retry = request
             retry.url = twin
             return try await downloadWithFailover(retry, limit: limit, ticket: ticket, canRetry: false)
+            }
         }
     }
 

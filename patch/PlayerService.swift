@@ -334,6 +334,13 @@ final class PlayerService: ObservableObject {
     private var audioCacheLease: UUID?
     private var engineInstallationID = UUID()
     private var resolveGeneration = 0
+    /// When the current song was asked for, and this session's
+    /// request-to-sound timings, so a run log shows the real latency
+    /// (count, average, worst) instead of a guess.
+    private var playRequestedAt: (generation: Int, at: Date)?
+    private var tapToSoundCount = 0
+    private var tapToSoundTotal: TimeInterval = 0
+    private var tapToSoundWorst: TimeInterval = 0
     private var lyricsLoad: (trackID: Int, generation: Int, requestID: UUID, task: Task<Void, Never>)?
     private var consecutiveFailures = 0
     /// Sources used up for the current song; shared with the iOS player.
@@ -1715,6 +1722,7 @@ final class PlayerService: ObservableObject {
         AudioSpectrum.shared.beginPreparing()
         resolveGeneration += 1
         let generation = resolveGeneration
+        playRequestedAt = (generation, Date())
         if advancingAfterFailure {
             advancingAfterFailure = false
         } else {
@@ -2130,6 +2138,16 @@ final class PlayerService: ObservableObject {
         PlaybackDiagnostics.note("load \(track.id) \(loaded ? "playing" : "failed") in \(String(format: "%.1f", Date().timeIntervalSince(loadStart)))s"
             + (engine.error.map { " error=\(PlaybackFailure.describe($0))" } ?? ""))
         if loaded {
+            if let requested = playRequestedAt, requested.generation == generation {
+                let elapsed = Date().timeIntervalSince(requested.at)
+                tapToSoundCount += 1
+                tapToSoundTotal += elapsed
+                tapToSoundWorst = max(tapToSoundWorst, elapsed)
+                PlaybackDiagnostics.note("tap-to-sound \(track.id) \(String(format: "%.2f", elapsed))s"
+                    + " n=\(tapToSoundCount) avg=\(String(format: "%.2f", tapToSoundTotal / Double(tapToSoundCount)))s"
+                    + " worst=\(String(format: "%.2f", tapToSoundWorst))s")
+                playRequestedAt = nil
+            }
             itemBecameReady(generation: generation)
             if track.platformSong?.source == .qishui, asset.url.isFileURL,
                let option = AudioQualityOption.qishuiLocal(url: asset.url, level: servedQuality, duration: duration) {

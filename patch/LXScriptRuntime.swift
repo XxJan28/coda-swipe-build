@@ -60,7 +60,16 @@ final class LXScriptRuntime: @unchecked Sendable {
     private var context: JSContext?
     private var initContinuation: CheckedContinuation<Capabilities, Error>?
     private var calls: [String: CheckedContinuation<String, Error>] = [:]
-    private var tasks: [String: URLSessionTask] = [:]
+    /// Network requests the script has in flight, by request id, each tagged
+    /// with the `musicURL` call that issued it (the preload attributes them),
+    /// so cancelling one call stops only its own requests.
+    private var tasks: [String: (task: URLSessionTask, callID: String?)] = [:]
+    /// Calls cancelled before their continuation was registered: the
+    /// cancellation handler can run before the registration block reaches
+    /// `queue`, and the registration must then fail instead of starting a
+    /// call nobody is waiting for. Registration always follows, so entries
+    /// are consumed; the cap only guards a pathological leak.
+    private var cancelledCallIDs: Set<String> = []
     private var isClosed = false
 
     init(name: String) {
@@ -116,7 +125,10 @@ final class LXScriptRuntime: @unchecked Sendable {
 
     /// Asks the script for a playable URL.
     func musicURL(platform: String, quality: String, musicInfo: [String: Any]) async throws -> String {
-        let id = UUID().uuidString
+        try await musicURL(id: UUID().uuidString, platform: platform, quality: quality, musicInfo: musicInfo)
+    }
+
+    func musicURL(id: String, platform: String, quality: String, musicInfo: [String: Any]) async throws -> String {
         let payload: [String: Any] = [
             "id": id, "source": platform, "action": "musicUrl",
             "info": ["type": quality, "musicInfo": musicInfo],
@@ -124,6 +136,11 @@ final class LXScriptRuntime: @unchecked Sendable {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
                 queue.async { [self] in
+                    // Cancelled before registration: never start the call.
+                    if cancelledCallIDs.remove(id) != nil {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
                     guard context != nil, !isClosed else {
                         continuation.resume(throwing: RuntimeError.notLoaded)
                         return
@@ -136,7 +153,7 @@ final class LXScriptRuntime: @unchecked Sendable {
                 }
             }
         } onCancel: {
-            queue.async { [weak self] in self?.finishCall(id, .failure(CancellationError())) }
+            queue.async { [weak self] in self?.cancelCallOnQueue(id) }
         }
     }
 
@@ -144,8 +161,9 @@ final class LXScriptRuntime: @unchecked Sendable {
     func close() {
         queue.async { [self] in
             isClosed = true
-            tasks.values.forEach { $0.cancel() }
+            tasks.values.forEach { $0.task.cancel() }
             tasks.removeAll()
+            cancelledCallIDs.removeAll()
             finishInit(.failure(RuntimeError.notLoaded))
             for id in Array(calls.keys) { finishCall(id, .failure(RuntimeError.notLoaded)) }
             context = nil
@@ -162,8 +180,39 @@ final class LXScriptRuntime: @unchecked Sendable {
     }
 
     private func finishCall(_ id: String, _ result: Result<String, Error>) {
+        // The call is over — answered, timed out or cancelled — so its
+        // remaining requests have nobody to answer to. A concurrent call's
+        // requests carry a different id and keep running.
+        cancelTasks(for: id)
         calls.removeValue(forKey: id)?.resume(with: result)
     }
+
+    /// Cancellation, whenever it lands: before registration it leaves a
+    /// tombstone the registration consumes; after, it finishes the call.
+    /// Either way the call's own network requests stop.
+    func cancelCall(_ id: String) {
+        queue.async { [weak self] in self?.cancelCallOnQueue(id) }
+    }
+
+    private func cancelCallOnQueue(_ id: String) {
+        cancelTasks(for: id)
+        if calls[id] != nil {
+            finishCall(id, .failure(CancellationError()))
+        } else {
+            if cancelledCallIDs.count > 4096 { cancelledCallIDs.removeAll() }
+            cancelledCallIDs.insert(id)
+        }
+    }
+
+    private func cancelTasks(for callID: String) {
+        for (requestID, entry) in tasks where entry.callID == callID {
+            entry.task.cancel()
+            tasks.removeValue(forKey: requestID)
+        }
+    }
+
+    /// Requests currently on the network; for tests and diagnostics.
+    var activeNetworkTaskCount: Int { queue.sync { tasks.count } }
 
     private func takeException(_ context: JSContext) -> String? {
         guard let exception = context.exception else { return nil }
@@ -252,7 +301,7 @@ final class LXScriptRuntime: @unchecked Sendable {
         case "request":
             perform(data)
         case "cancel":
-            if let id = data["id"] as? String { tasks.removeValue(forKey: id)?.cancel() }
+            if let id = data["id"] as? String { tasks.removeValue(forKey: id)?.task.cancel() }
         case "updateAlert":
             let notice = UpdateNotice(log: data["log"] as? String ?? "",
                                       url: (data["updateUrl"] as? String).flatMap(URL.init(string:)))
@@ -264,6 +313,15 @@ final class LXScriptRuntime: @unchecked Sendable {
 
     private func perform(_ data: [String: Any]) {
         guard let id = data["id"] as? String else { return }
+        let callID = data["callId"] as? String
+        // A request from a call that already ended (cancelled, timed out,
+        // answered) is not started: its answer would go nowhere and the
+        // script's quota is spent either way. Unattributed requests (init,
+        // background work) still run.
+        if let callID, calls[callID] == nil {
+            callJS("response", ["id": id, "error": "Call cancelled"])
+            return
+        }
         guard let address = data["url"] as? String, let url = Self.url(address),
               ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
             callJS("response", ["id": id, "error": "Invalid URL"])
@@ -335,7 +393,7 @@ final class LXScriptRuntime: @unchecked Sendable {
                 self.callJS("response", ["id": id, "response": payload])
             }
         }
-        tasks[id] = task
+        tasks[id] = (task, callID)
         task.resume()
     }
 

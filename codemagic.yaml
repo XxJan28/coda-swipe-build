@@ -55,6 +55,7 @@ workflows:
           cp patch/EncryptedAudio.swift coda/Sources/Coda/Core/Decryption/EncryptedAudio.swift
           cp patch/JSONValue.swift coda/Sources/Coda/Core/Models/JSONValue.swift
           cp patch/LXScriptRuntime.swift coda/Sources/Coda/Core/Player/AudioSources/CustomSource/LXScriptRuntime.swift
+          cp patch/LXHostPreload.swift coda/Sources/Coda/Core/Player/AudioSources/CustomSource/LXHostPreload.swift
           cp patch/AutoMixAudioAnalyzer.swift coda/Sources/Coda/Core/Player/AutoMix/AutoMixAudioAnalyzer.swift
           cp patch/LyricsCursor.swift coda/Sources/Coda/Core/Player/LyricsCursor.swift
           cp patch/WholeFileDownload.swift coda/Sources/Coda/Core/Player/WholeFileDownload.swift
