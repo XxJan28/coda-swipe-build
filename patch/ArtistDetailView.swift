@@ -22,9 +22,6 @@ struct ArtistDetailView: View {
     @State private var refreshGate = PanelRefreshGate()
     @State private var authentication: String?
     @State private var showsArtistInfo = false
-    @State private var latestReleasePlayTask: Task<Void, Never>?
-    @State private var latestReleasePlayToken: UUID?
-    @State private var isLoadingLatestRelease = false
 
     private let player = PlayerService.shared
     @Environment(\.openDestination) private var openDestination
@@ -47,9 +44,6 @@ struct ArtistDetailView: View {
                 SongCollectionSplitPage {
                     profileHeader(artist)
                 } content: {
-                    if usesPhoneHeader, let latestAlbum {
-                        latestReleaseCard(latestAlbum)
-                    }
                     if !hotSongs.isEmpty {
                         SectionHeader(title: "热门单曲", action: {
                             openDestination(.artistSection(artistID, .songs))
@@ -228,13 +222,6 @@ struct ArtistDetailView: View {
         }
     }
 
-    private var latestAlbum: AlbumSummary? {
-        // No valid publish time means we cannot tell which release is the
-        // latest, so show no card rather than guessing the first item.
-        albumPages.items.filter { $0.publishTime > 0 }
-            .max { $0.publishTime < $1.publishTime }
-    }
-
     /// Apple Music-style immersive phone header: full-bleed artist photo with
     /// the name overlaid at the bottom and a glass action row beneath it.
     private func immersiveHeader(_ artist: ArtistSummary) -> some View {
@@ -270,14 +257,6 @@ struct ArtistDetailView: View {
                 .disabled(!(provider.supports(.collectionArtists) && account.isLoggedIn(on: provider) && !isLoadingFollow) || isUpdatingFollow)
                 .accessibilityLabel(isFollowed ? String(localized: "取消关注歌手") : String(localized: "关注歌手"))
                 .accessibilityIdentifier("artistFollow")
-                Menu {
-                    PlatformPageMenu(page: page(artist), replace: replaceDestination)
-                    DownloadCollectionButton(tracks: hotSongs, owner: "artist:\(artistID)",
-                                             name: "\(artist.name) · 热门单曲", menuPresentation: true)
-                } label: { PlaylistMoreLabel() }
-                .preparesPlatforms(of: page(artist))
-                .accessibilityLabel("更多操作")
-                .accessibilityIdentifier("artistMoreActions")
             }
             Button {
                 player.play(tracks: hotSongs, source: .artist(artistID),
@@ -339,98 +318,6 @@ struct ArtistDetailView: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
-    }
-
-    private func latestReleaseCard(_ album: AlbumSummary) -> some View {
-        HStack(spacing: Theme.Spacing.control) {
-            NavigationLink(value: Destination.album(album.id)) {
-                HStack(spacing: Theme.Spacing.control) {
-                    CachedAsyncImage(url: album.picUrl?.resizedImageURL(384), animated: false)
-                        .frame(width: 64, height: 64)
-                        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.standard, style: .continuous))
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
-                        Text("最新发行")
-                            .font(Theme.Typography.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        Text(album.name)
-                            .font(Theme.Typography.cardTitle)
-                            .lineLimit(1)
-                        if !album.publishYear.isEmpty {
-                            Text(album.publishYear)
-                                .font(Theme.Typography.secondary)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            Button {
-                playLatestRelease(album)
-            } label: {
-                Group {
-                    if isLoadingLatestRelease {
-                        ProgressView()
-                    } else {
-                        Image(systemName: "play.fill")
-                            .font(.body.weight(.bold))
-                    }
-                }
-                .frame(width: 44, height: 44)
-                .compatGlass(interactive: true, in: Circle())
-                .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .disabled(isLoadingLatestRelease)
-            .accessibilityLabel("播放最新发行《\(album.name)》")
-        }
-        .padding(Theme.Spacing.control)
-        .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: Theme.Radius.large, style: .continuous))
-        .padding(.horizontal, layout.contentInset)
-        .aboveHorizontalScroller()
-        .onChange(of: album.id) { _ in cancelLatestReleasePlay() }
-        .onDisappear { cancelLatestReleasePlay() }
-    }
-
-    private func playLatestRelease(_ album: AlbumSummary) {
-        guard !isLoadingLatestRelease else { return }
-        isLoadingLatestRelease = true
-        let token = UUID()
-        latestReleasePlayToken = token
-        latestReleasePlayTask = Task { @MainActor in
-            defer {
-                // Only the current attempt may clear the shared state; a
-                // cancelled/superseded task must not re-enable the button
-                // while its replacement is still loading.
-                if latestReleasePlayToken == token {
-                    latestReleasePlayToken = nil
-                    latestReleasePlayTask = nil
-                    isLoadingLatestRelease = false
-                }
-            }
-            do {
-                let detail = try await MusicLibrary.album(id: album.id)
-                guard !Task.isCancelled else { return }
-                guard !detail.songs.isEmpty else {
-                    ToastCenter.shared.show(String(localized: "《\(album.name)》暂无可播放歌曲"))
-                    return
-                }
-                player.play(tracks: detail.songs, source: .album(album.id),
-                            context: .album(id: album.id, name: album.name))
-            } catch {
-                guard !Task.isCancelled else { return }
-                ToastCenter.shared.show(error.localizedDescription)
-            }
-        }
-    }
-
-    private func cancelLatestReleasePlay() {
-        latestReleasePlayTask?.cancel()
-        latestReleasePlayTask = nil
-        latestReleasePlayToken = nil
-        isLoadingLatestRelease = false
     }
 
     /// Phone hot songs as a vertical ranked list (top 5); the section header
