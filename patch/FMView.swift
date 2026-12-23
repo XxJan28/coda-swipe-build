@@ -263,10 +263,11 @@ struct FMView: View {
     }
 }
 
-/// The 私人漫游 mode picker, NetEase style: deep purple sheet, the three
-/// primary modes as large centered cards, then the scene modes as a
-/// four-column icon grid inside one rounded card (icon over label, the
-/// selected cell on a gray rounded block). Picking a mode jumps straight
+/// The 私人漫游 mode picker, NetEase style with Liquid Glass: deep
+/// purple sheet, the three primary modes as large centered glass cards,
+/// then the scene modes as a four-column icon grid inside one rounded
+/// glass card (icon over label, the selected cell on a gray rounded
+/// block). Picking a mode jumps straight
 /// to that mode's first song (see `PlayerService.setFMMode`) and closes
 /// the sheet. Content is constrained to the sheet width (16pt margins,
 /// vertical scrolling only).
@@ -274,15 +275,17 @@ struct PersonalFMModePicker: View {
     @EnvironmentObject private var player: PlayerService
     @Environment(\.dismiss) private var dismiss
 
-    /// NetEase's deep purple sheet and its lighter card fill.
+    /// NetEase's deep purple sheet. Cards are Liquid Glass over it, so
+    /// their fills are translucent tints the glass can refract through;
+    /// the selected card/cell gets the brighter tint.
     private static let sheetColor = Color(red: 0.16, green: 0.12, blue: 0.25)
-    private static let cardColor = Color(red: 0.24, green: 0.19, blue: 0.35)
+    private static let cardTint = Color.white.opacity(0.09)
     private static let selectedColor = Color.white.opacity(0.22)
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 12) {
                     ForEach(PersonalFMMode.primary) { mode in
                         primaryCard(mode)
                     }
@@ -299,7 +302,17 @@ struct PersonalFMModePicker: View {
                 .padding(.vertical, 16)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .background(Self.sheetColor)
+            .background {
+                // A gentle purple gradient (not a flat fill) so the
+                // glass cards have something to refract and read as
+                // glass instead of solid blocks.
+                LinearGradient(
+                    colors: [Color(red: 0.22, green: 0.17, blue: 0.34),
+                             Self.sheetColor,
+                             Color(red: 0.12, green: 0.09, blue: 0.20)],
+                    startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea()
+            }
             .navigationTitle("私人漫游")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -332,28 +345,31 @@ struct PersonalFMModePicker: View {
         dismiss()
     }
 
-    /// One primary mode as a large card: centered bold title over a gray
-    /// subtitle, no icon. The selected card is a shade lighter.
+    /// One primary mode as a large Liquid Glass card: centered bold
+    /// title over a gray subtitle, no icon. The selected card carries
+    /// the brighter tint. Proportions follow the NetEase sheet: about
+    /// 88pt tall, 18pt corners, 12pt between cards.
     private func primaryCard(_ mode: PersonalFMMode) -> some View {
         let selected = player.fmMode == mode
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
         return Button {
             pick(mode)
         } label: {
-            VStack(spacing: 6) {
+            VStack(spacing: 5) {
                 Text(mode.name)
-                    .font(.system(size: 20, weight: .bold))
+                    .font(.system(size: 19, weight: .bold))
                     .foregroundStyle(.white)
                 if let subtitle = mode.subtitle {
                     Text(subtitle)
-                        .font(.system(size: 14))
+                        .font(.system(size: 13))
                         .foregroundStyle(.white.opacity(0.55))
                         .lineLimit(1)
                 }
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 22)
-            .background(selected ? Self.selectedColor : Self.cardColor, in: shape)
+            .padding(.vertical, 20)
+            .background(selected ? Self.selectedColor : Self.cardTint, in: shape)
+            .compatGlass(interactive: true, in: shape)
             .contentShape(shape)
         }
         .buttonStyle(.plain)
@@ -364,20 +380,23 @@ struct PersonalFMModePicker: View {
     private var sceneSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("场景模式")
-                .font(.system(size: 16, weight: .medium))
+                .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(.white.opacity(0.75))
                 .accessibilityAddTraits(.isHeader)
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4),
                                      count: 4),
-                      spacing: 8) {
+                      spacing: 6) {
                 ForEach(PersonalFMMode.scenes) { mode in
                     sceneCell(mode)
                 }
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 16)
-            .background(Self.cardColor,
-                        in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .padding(.vertical, 14)
+            .background(Self.cardTint,
+                        in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            // Non-interactive glass: the card is a panel full of
+            // buttons, it must not squash or track their presses.
+            .compatGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
         .padding(.top, 8)
     }
@@ -392,9 +411,9 @@ struct PersonalFMModePicker: View {
         } label: {
             VStack(spacing: 8) {
                 Image(systemName: mode.systemImage)
-                    .font(.system(size: 28, weight: .medium))
+                    .font(.system(size: 26, weight: .medium))
                     .foregroundStyle(.white.opacity(selected ? 1 : 0.75))
-                    .frame(height: 34)
+                    .frame(height: 32)
                 Text(mode.name)
                     .font(.system(size: 13))
                     .foregroundStyle(.white.opacity(selected ? 1 : 0.6))
@@ -402,7 +421,7 @@ struct PersonalFMModePicker: View {
                     .minimumScaleFactor(0.8)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 14)
+            .padding(.vertical, 12)
             .background(selected ? Self.selectedColor : Color.clear, in: shape)
             .contentShape(shape)
         }
