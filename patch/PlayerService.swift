@@ -159,9 +159,11 @@ final class PlayerService: ObservableObject {
     @Published private var isLoadingQishuiFeed = false
     @Published private(set) var pendingQishuiScene: QishuiListeningScene?
     @Published private var fmLoadID: UUID?
+    /// A mode switch fetching its first song while the current one plays.
+    @Published private var fmModeSwitchID: UUID?
 
     var showsPlaybackLoading: Bool {
-        isLoadingQishuiFeed || fmLoadID != nil
+        isLoadingQishuiFeed || fmLoadID != nil || fmModeSwitchID != nil
             || (isPlaying && (trackResolution?.generation == resolveGeneration || isBuffering))
     }
     @Published private var trackResolution: (generation: Int, task: Task<Void, Never>)?
@@ -632,6 +634,7 @@ final class PlayerService: ObservableObject {
         RunLog.info(.playback, "播放列表 \(tracks.count) 首，从 \(PlaybackDiagnostics.name(track ?? tracks[0])) 开始")
         tracks.forEach { PlatformCatalogStore.shared.restore($0) }
         if let context { recordRecent(context) }
+        fmModeSwitchID = nil
         isFMMode = false
         queue = tracks
         self.source = source
@@ -1419,6 +1422,7 @@ final class PlayerService: ObservableObject {
         let switchesProvider = context.fmProvider != provider
         let switchesScene = qqScene?.id != qqFMSceneID || switchesProvider
         guard fmLoadID == nil, !isFMMode || !isPlaying || switchesScene else { return }
+        fmModeSwitchID = nil
         context.fmProvider = provider
         if switchesProvider { fmUpcoming = [] }
         if provider == .qq {
@@ -1439,26 +1443,72 @@ final class PlayerService: ObservableObject {
         Task { await fmAdvance() }
     }
 
-    /// Switches the 私人漫游 listening mode. The current song keeps playing;
-    /// the queued-up songs are dropped (like a QQ scene switch) so everything
-    /// after it comes from the new mode.
-    func setFMMode(_ mode: PersonalFMMode) {
+    /// Switches the 私人漫游 listening mode and jumps straight to the new
+    /// mode's first song. The current song keeps playing while that song is
+    /// fetched, so a slow or failed refill never leaves a gap: on failure
+    /// the current song simply carries on. A paused feed switches track
+    /// but stays paused. Picking the current mode does nothing.
+    /// - Parameter immediatelySwitchTrack: false only records the mode (and
+    ///   warms the queue) for callers about to start FM themselves.
+    func setFMMode(_ mode: PersonalFMMode, immediatelySwitchTrack: Bool = true) {
         guard mode != fmMode else { return }
         fmMode = mode
+        fmModeSwitchID = nil
         guard isFMMode else { return }
         fmUpcoming = []
-        if fmLoadID != nil || currentTrack == nil {
-            // A refill for the old mode is in flight (or nothing is playing to
-            // carry over): abandon it and load the new mode right away.
-            fmLoadID = nil
-            Task { await fmAdvance() }
-        } else {
-            // Warm the queue in the new mode while the current song plays, so
-            // the hand-over does not stall on a refill.
+        if !immediatelySwitchTrack {
             Task {
                 guard let more = try? await MusicLibrary.personalFM(mode: mode),
                       isFMMode, fmMode == mode, fmUpcoming.isEmpty else { return }
                 fmUpcoming.append(contentsOf: more)
+            }
+            return
+        }
+        if usesOfflineQueue {
+            ToastCenter.shared.show(String(localized: "离线时无法切换漫游模式，继续当前歌曲"))
+            return
+        }
+        if fmLoadID != nil || currentTrack == nil {
+            // A refill for the old mode is in flight (or nothing is playing
+            // to carry over): abandon it and load the new mode right away.
+            fmLoadID = nil
+            Task { await fmAdvance() }
+            return
+        }
+        let requestID = UUID()
+        fmModeSwitchID = requestID
+        let previousTrackID = currentTrack?.id
+        Task {
+            let refill = await PersonalFMRefill.load(mode: mode) {
+                self.fmModeSwitchID == requestID && self.fmMode == mode && self.isFMMode
+            }
+            guard fmModeSwitchID == requestID else { return }
+            fmModeSwitchID = nil
+            guard case .loaded(let tracks) = refill, let first = tracks.first else {
+                if refill == .failed {
+                    ToastCenter.shared.show(String(localized: "切换模式失败，继续当前歌曲"))
+                }
+                return
+            }
+            guard isFMMode, fmMode == mode, currentTrack?.id == previousTrackID else {
+                // The user already moved on (next/trash/track end) while the
+                // fetch ran; keep the batch as the upcoming queue instead of
+                // yanking playback away from the song they landed on.
+                if isFMMode, fmMode == mode, fmUpcoming.isEmpty {
+                    fmUpcoming = tracks
+                }
+                return
+            }
+            fmUpcoming = Array(tracks.dropFirst())
+            let wasPlaying = isPlaying
+            startPlaying(first)
+            if !wasPlaying { pause() }
+            if fmUpcoming.isEmpty {
+                let generation = resolveGeneration
+                if let more = try? await MusicLibrary.personalFM(mode: mode),
+                   isFMMode, fmMode == mode, fmLoadID == nil, generation == resolveGeneration {
+                    fmUpcoming.append(contentsOf: more)
+                }
             }
         }
     }
@@ -3080,7 +3130,7 @@ final class PlayerService: ObservableObject {
         qishuiFeedDrained = false
         queue = []; shuffledQueue = []; playNextList = []
         currentTrack = nil; currentIndex = -1
-        recentContexts = []; source = .none; fmUpcoming = []
+        recentContexts = []; source = .none; fmUpcoming = []; fmModeSwitchID = nil
         progress = 0; duration = 0
         isPlaying = false; isBuffering = false; isFMMode = false
         showNowPlaying = false

@@ -248,7 +248,7 @@ struct PersonalFMModeCapsule: View {
 }
 
 /// The 私人漫游 mode picker: the three primary modes as large cards, then the
-/// scene modes as a grid. Picking a mode switches the queue after the current
+/// scene modes as a grid. Picking a mode jumps straight to that mode's first
 /// song (see `PlayerService.setFMMode`) and closes the sheet.
 struct PersonalFMModePicker: View {
     @EnvironmentObject private var player: PlayerService

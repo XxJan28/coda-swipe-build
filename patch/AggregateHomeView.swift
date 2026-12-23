@@ -241,15 +241,14 @@ private struct AggregateFMModeMenu: View {
 
     private func pick(_ mode: PersonalFMMode) {
         // Match the mode picker: while this platform's FM is already the
-        // active feed — playing or paused — picking a mode only switches
-        // what plays after the current song (`setFMMode` keeps it and warms
-        // the new queue). Calling `play()` here would reach `startFM`,
-        // whose guard lets a paused feed through and restarts it from
-        // scratch, discarding the paused song. Only start playback when
-        // this card's FM is not already roaming.
+        // active feed — playing or paused — picking a mode jumps straight
+        // to the new mode's first song. Calling `play()` here would reach
+        // `startFM`, whose guard lets a paused feed through and restarts
+        // it from scratch. Only start playback when this card's FM is not
+        // already roaming; then the mode is just recorded for `play()`.
         let alreadyRoaming = player.isFMMode
             && MusicProviderContext.shared.fmProvider == provider
-        player.setFMMode(mode)
+        player.setFMMode(mode, immediatelySwitchTrack: alreadyRoaming)
         if !alreadyRoaming { play() }
     }
 }
