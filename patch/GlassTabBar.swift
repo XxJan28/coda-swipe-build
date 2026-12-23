@@ -305,7 +305,7 @@ struct IOSMiniPlayerBar: View {
 
             PlayerPlayPauseButton(isPlaying: player.isPlaying, isLoading: player.showsPlaybackLoading,
                                   size: controlIconSize, width: controlSize, tint: ink ?? PlayerControlAppearance.barTint,
-                                  height: controlSize, action: player.togglePlayPause)
+                                  height: controlSize, action: { guard !tapSuppressed else { return }; player.togglePlayPause() })
 
             if !presentation.isInline {
                 PlayerTransportButton(icon: "forward.fill", label: "下一首", size: controlIconSize,
@@ -320,21 +320,59 @@ struct IOSMiniPlayerBar: View {
 
     private var tapSuppressed: Bool { Date() < suppressTapUntil }
 
-    private var pageWidth: CGFloat { summaryWidth > 0 ? summaryWidth : 240 }
+    /// Width of the paging text area (summary minus artwork and spacing);
+    /// the artwork itself stays put and only cross-fades, Apple Music-style.
+    private var pageWidth: CGFloat {
+        let spacing: CGFloat = presentation.isInline ? 8 : 10
+        return summaryWidth > 0 ? max(summaryWidth - artworkSize - spacing, 1) : 240
+    }
 
-    /// The summary as a two-page strip: current track at `swipeOffset`, the
-    /// adjacent track one page-width to the side it will enter from.
+    /// Cross-fade progress for the swipe: 0 at rest, 1 once the adjacent
+    /// page has fully taken over. Derived from `swipeOffset`, so the drag,
+    /// the spring settle and the bounce-back all fade in sync for free.
+    private var swipeProgress: CGFloat {
+        min(abs(swipeOffset) / pageWidth, 1)
+    }
+
+    /// Apple Music-style paging: the artwork stays in place and cross-fades
+    /// (current 1→0, adjacent 0→1 with drag progress), while the title and
+    /// artist form a two-page strip that tracks the finger and fades as it
+    /// goes, edges dissolving mid-swipe. At rest everything is fully opaque.
     private var pagingSummary: some View {
-        ZStack(alignment: .leading) {
-            trackSummary(track: frozenTrack ?? player.currentTrack)
-                .offset(x: swipeOffset)
-            if let previewTrack, swipeOffset != 0 {
-                trackSummary(track: previewTrack)
-                    .offset(x: swipeOffset + (swipeOffset < 0 ? pageWidth : -pageWidth))
+        HStack(spacing: presentation.isInline ? 8 : 10) {
+            ZStack {
+                artwork(track: frozenTrack ?? player.currentTrack)
+                    .opacity(previewTrack == nil ? 1 : 1 - swipeProgress)
+                if let previewTrack, swipeOffset != 0 {
+                    artwork(track: previewTrack)
+                        .opacity(swipeProgress)
+                }
             }
+
+            ZStack(alignment: .leading) {
+                textSummary(track: frozenTrack ?? player.currentTrack)
+                    .opacity(1 - 0.75 * swipeProgress)
+                    .offset(x: swipeOffset)
+                if let previewTrack, swipeOffset != 0 {
+                    textSummary(track: previewTrack)
+                        .opacity(0.25 + 0.75 * swipeProgress)
+                        .offset(x: swipeOffset + (swipeOffset < 0 ? pageWidth : -pageWidth))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .clipped()
+            .mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: .black.opacity(1 - 0.9 * swipeProgress), location: 0),
+                        .init(color: .black, location: 0.12),
+                        .init(color: .black, location: 0.88),
+                        .init(color: .black.opacity(1 - 0.9 * swipeProgress), location: 1),
+                    ],
+                    startPoint: .leading, endPoint: .trailing)
+            )
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .clipped()
         .background(
             GeometryReader { geo in
                 Color.clear
@@ -363,33 +401,31 @@ struct IOSMiniPlayerBar: View {
         return player.activeQueue[index]
     }
 
-    private func trackSummary(track: Track?) -> some View {
-        HStack(spacing: presentation.isInline ? 8 : 10) {
-            CachedAsyncImage(url: track?.album.picUrl?.resizedImageURL(128))
-                .frame(
-                    width: artworkSize,
-                    height: artworkSize
-                )
-                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous))
-                .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
+    private func artwork(track: Track?) -> some View {
+        CachedAsyncImage(url: track?.album.picUrl?.resizedImageURL(128))
+            .frame(
+                width: artworkSize,
+                height: artworkSize
+            )
+            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous))
+            .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
+    }
 
-            VStack(alignment: .leading, spacing: 1) {
-                Text(track?.name ?? String(localized: "未在播放"))
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(ink ?? .primary)
+    private func textSummary(track: Track?) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(track?.name ?? String(localized: "未在播放"))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(ink ?? .primary)
+                .lineLimit(1)
+
+            // The compact inline accessory has room for the title only.
+            if !presentation.isInline {
+                Text(track?.artistNames ?? "Coda")
+                    .font(.caption)
+                    .foregroundStyle(ink.map { $0.opacity(0.6) } ?? .secondary)
                     .lineLimit(1)
-
-                // The compact inline accessory has room for the title only.
-                if !presentation.isInline {
-                    Text(track?.artistNames ?? "Coda")
-                        .font(.caption)
-                        .foregroundStyle(ink.map { $0.opacity(0.6) } ?? .secondary)
-                        .lineLimit(1)
-                }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .contentShape(Rectangle())
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
