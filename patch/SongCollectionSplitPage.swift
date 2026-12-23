@@ -15,12 +15,24 @@ private struct DetailTopSafeInsetKey: EnvironmentKey {
     static let defaultValue: CGFloat = 0
 }
 
+private struct DetailViewportHeightKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 0
+}
+
 extension EnvironmentValues {
     /// Distance from the window top to this page's laid-out top (status bar
     /// + navigation bar), for immersive headers that extend under both.
     var detailTopSafeInset: CGFloat {
         get { self[DetailTopSafeInsetKey.self] }
         set { self[DetailTopSafeInsetKey.self] = newValue }
+    }
+
+    /// Height of the window this page is laid out in (not the physical
+    /// screen), so immersive headers size correctly in Split View and
+    /// resized windows. Zero when unknown.
+    var detailViewportHeight: CGFloat {
+        get { self[DetailViewportHeightKey.self] }
+        set { self[DetailViewportHeightKey.self] = newValue }
     }
 
     var detailSidebarLayout: DetailSidebarLayout? {
@@ -81,6 +93,8 @@ struct SongCollectionSplitPage<Sidebar: View, Content: View>: View {
                     VStack(alignment: .leading, spacing: Theme.Spacing.section) {
                         sidebar()
                             .environment(\.detailTopSafeInset, geometry.frame(in: .global).minY)
+                            .environment(\.detailViewportHeight,
+                                         geometry.size.height + geometry.frame(in: .global).minY)
                         content()
                         PlayerClearanceSpacer()
                     }

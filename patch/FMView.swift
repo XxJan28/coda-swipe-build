@@ -36,11 +36,7 @@ struct FMView: View {
                               systemImage: player.fmMode.systemImage)
                     }
                 } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.body.weight(.semibold))
-                        .frame(width: 44, height: 44)
-                        .compatGlass(interactive: true, in: Circle())
-                        .contentShape(Circle())
+                    fmMoreIcon
                 }
                 .accessibilityLabel("更多操作")
                 .accessibilityIdentifier("fmMoreMenu")
@@ -49,6 +45,32 @@ struct FMView: View {
         .sheet(isPresented: $showModePicker) {
             PersonalFMModePicker()
         }
+    }
+
+    /// On iOS 26 the toolbar already wraps items in its own Liquid Glass
+    /// circle (like the back button); adding `compatGlass` stacked a
+    /// second glass circle inside it. Older systems keep the explicit
+    /// 44pt glass circle.
+    @ViewBuilder
+    private var fmMoreIcon: some View {
+        #if os(iOS) && compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            Image(systemName: "ellipsis")
+                .font(.body.weight(.semibold))
+        } else {
+            legacyFMMoreIcon
+        }
+        #else
+        legacyFMMoreIcon
+        #endif
+    }
+
+    private var legacyFMMoreIcon: some View {
+        Image(systemName: "ellipsis")
+            .font(.body.weight(.semibold))
+            .frame(width: 44, height: 44)
+            .compatGlass(interactive: true, in: Circle())
+            .contentShape(Circle())
     }
 
     private var track: Track? {
@@ -390,7 +412,7 @@ struct PersonalFMModePicker: View {
                 Text(mode.name)
                     .font(.headline.weight(.bold))
                     .foregroundStyle(.white)
-                    .lineLimit(1)
+                    .lineLimit(2)
                     .minimumScaleFactor(0.8)
                     .padding(12)
                 if selected {
@@ -402,7 +424,7 @@ struct PersonalFMModePicker: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 100)
+            .frame(minHeight: 100)
             .overlay {
                 if selected {
                     shape.strokeBorder(.white, lineWidth: 2)

@@ -465,15 +465,18 @@ struct CachedAsyncImage<Placeholder: View>: View {
     let url: URL?
     var animated: Bool = true
     var contentMode: ContentMode = .fill
+    var alignment: Alignment = .center
     @ViewBuilder var placeholder: () -> Placeholder
 
     @State private var imageState: CachedImageState
 
     init(url: URL?, animated: Bool = true, contentMode: ContentMode = .fill,
+         alignment: Alignment = .center,
          @ViewBuilder placeholder: @escaping () -> Placeholder) {
         self.url = url
         self.animated = animated
         self.contentMode = contentMode
+        self.alignment = alignment
         self.placeholder = placeholder
         // Seed from the in-memory cache so a re-created view (e.g. the iOS 26
         // tab-bar accessory rebuilt on a tab switch, #46) shows already-decoded
@@ -486,7 +489,7 @@ struct CachedAsyncImage<Placeholder: View>: View {
         // A reused row keeps its State. Resolve an already decoded cover
         // synchronously when the URL changes, before the new task runs.
         let image = imageState.image(for: url) ?? url.flatMap({ ImageCache.shared.cachedImage(for: $0) })
-        ZStack {
+        ZStack(alignment: alignment) {
             // Without a crossfade the placeholder is fully covered once the
             // cover is present; skip drawing it under every scrolling row.
             if image == nil || animated {

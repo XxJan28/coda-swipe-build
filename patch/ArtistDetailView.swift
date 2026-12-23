@@ -22,6 +22,7 @@ struct ArtistDetailView: View {
     @State private var refreshGate = PanelRefreshGate()
     @State private var authentication: String?
     @State private var showsArtistInfo = false
+    @State private var isPreparingShare = false
 
     private let player = PlayerService.shared
     @Environment(\.openDestination) private var openDestination
@@ -339,6 +340,7 @@ struct ArtistDetailView: View {
             artistShareIcon
         }
         .buttonStyle(.plain)
+        .disabled(isPreparingShare)
         .accessibilityLabel("分享歌手")
         .accessibilityIdentifier("artistShare")
         #else
@@ -377,7 +379,12 @@ struct ArtistDetailView: View {
     }
 
     private func presentArtistShare(_ artist: ArtistSummary) {
+        // The avatar fetch can take a moment; ignore repeat taps so two
+        // share sheets never race to present.
+        guard !isPreparingShare else { return }
+        isPreparingShare = true
         Task { @MainActor in
+            defer { isPreparingShare = false }
             var items: [Any] = [artist.name]
             if let link = artistShareURL { items.append(link) }
             if let url = artist.picUrl?.resizedImageURL(512) {
@@ -446,8 +453,12 @@ struct ArtistDetailView: View {
     /// no release year, so none is shown.)
     private func hotSongsRankedList(_ artist: ArtistSummary) -> some View {
         VStack(spacing: 0) {
-            // Keyed by position: the same song can appear twice in hotSongs.
-            ForEach(Array(hotSongs.prefix(5).enumerated()), id: \.offset) { index, track in
+            // Keyed by song + occurrence: the same song can appear twice
+            // in hotSongs, but row state must follow the song, not the
+            // position, when the list refreshes.
+            ForEach(rankedHotSongs, id: \.key) { entry in
+                let index = entry.index
+                let track = entry.track
                 if index > 0 {
                     Divider()
                         .overlay(Color.white.opacity(0.18))
@@ -465,6 +476,15 @@ struct ArtistDetailView: View {
             }
         }
         .padding(.horizontal, layout.contentInset - Theme.Layout.trackRowHorizontalInset)
+    }
+
+    private var rankedHotSongs: [(key: String, index: Int, track: Track)] {
+        var occurrences: [Int: Int] = [:]
+        return hotSongs.prefix(5).enumerated().map { index, track in
+            let occurrence = occurrences[track.id, default: 0]
+            occurrences[track.id] = occurrence + 1
+            return (key: "\(track.id)#\(occurrence)", index: index, track: track)
+        }
     }
 
     private func detailHeader(_ artist: ArtistSummary) -> some View {
@@ -701,16 +721,15 @@ private struct ArtistImmersiveHero<Actions: View>: View {
 
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.detailTopSafeInset) private var topSafeInset
+    @Environment(\.detailViewportHeight) private var viewportHeight
     @Environment(\.detailPageBackgroundColor) private var pageColor
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @ScaledMetric(relativeTo: .largeTitle) private var artistNameSize: CGFloat = 40
 
     private var heroHeight: CGFloat {
-        #if os(iOS)
-        let screenHeight = UIScreen.main.bounds.height
-        #else
-        let screenHeight: CGFloat = 800
-        #endif
+        // The window's height, not the physical screen's: in Split View
+        // or a resized window `UIScreen.main` would oversize the hero.
+        let screenHeight = viewportHeight > 0 ? viewportHeight : 800
         // The photo starts at y=0 under the status/navigation bars, so
         // add that covered inset: the visible height stays ~60%.
         if verticalSizeClass == .compact {
@@ -734,9 +753,17 @@ private struct ArtistImmersiveHero<Actions: View>: View {
             let pull = min(max(0, geometry.frame(in: .global).minY),
                            geometry.size.height)
             ZStack(alignment: .bottom) {
-                photo(width: geometry.size.width,
-                      height: geometry.size.height + pull,
-                      baseHeight: geometry.size.height)
+                // Equatable: scrolling up re-runs this GeometryReader
+                // every frame with pull clamped to 0; without equality
+                // the three blurred photo layers would re-render each
+                // frame even though nothing changed.
+                ArtistHeroPhoto(picUrl: artist.picUrl,
+                                width: geometry.size.width,
+                                height: geometry.size.height + pull,
+                                baseHeight: geometry.size.height,
+                                pageColor: pageColor,
+                                reduceTransparency: reduceTransparency)
+                    .equatable()
                 // Top scrim so the status bar and back button read on a
                 // bright photo. It sits at the stack's top (above the
                 // hero by `pull`), so extend it by `pull` to still cover
@@ -778,66 +805,77 @@ private struct ArtistImmersiveHero<Actions: View>: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("artistImmersiveHero")
     }
+}
 
-    /// `height` includes any overscroll pull; `baseHeight` is the hero's
-    /// resting height. The foreground photo is aspect-fit inside the
-    /// resting height so the whole image shows uncropped and does not
-    /// resize while pulling; the gaps around it are filled by a blurred,
-    /// enlarged copy of the same photo that does stretch with the pull.
-    @ViewBuilder
-    private func photo(width: CGFloat, height: CGFloat, baseHeight: CGFloat) -> some View {
-        let url = artist.picUrl?.resizedImageURL(1536)
-        ZStack(alignment: .top) {
-            if reduceTransparency {
-                pageColor
-                    .frame(width: width, height: height)
-            } else {
-                // Blurred fill behind the fitted foreground, scaled up a
-                // little so the blur's transparent edge stays off-screen.
-                CachedAsyncImage(url: url, animated: false) {
-                    LinearGradient(colors: [Theme.accentDeep, Theme.accent],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing)
-                }
+/// The hero's photo layers, split out as an `Equatable` view so scroll
+/// frames that change nothing (pull clamped to 0 while scrolling up)
+/// skip re-rendering the blurred copies.
+private struct ArtistHeroPhoto: View, Equatable {
+    let picUrl: String?
+    let width: CGFloat
+    let height: CGFloat
+    let baseHeight: CGFloat
+    let pageColor: Color
+    let reduceTransparency: Bool
+
+/// `height` includes any overscroll pull; `baseHeight` is the hero's
+/// resting height. The foreground photo is aspect-fit inside the
+/// resting height so the whole image shows uncropped and does not
+/// resize while pulling; the gaps around it are filled by a blurred,
+/// enlarged copy of the same photo that does stretch with the pull.
+var body: some View {
+    let url = picUrl?.resizedImageURL(1536)
+    ZStack(alignment: .top) {
+        if reduceTransparency {
+            pageColor
+                .frame(width: width, height: height)
+        } else {
+            // Blurred fill behind the fitted foreground, scaled up a
+            // little so the blur's transparent edge stays off-screen.
+            CachedAsyncImage(url: url, animated: false) {
+                LinearGradient(colors: [Theme.accentDeep, Theme.accent],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+            }
+            .frame(width: width, height: height, alignment: .top)
+            .clipped()
+            .blur(radius: 36)
+            .saturation(1.25)
+            .scaleEffect(1.15)
+        }
+        // Foreground: original aspect ratio, fully visible, anchored
+        // to the top so it starts under the status bar.
+        CachedAsyncImage(url: url, animated: false, contentMode: .fit, alignment: .top) {
+            Color.clear
+        }
+        .frame(width: width, height: baseHeight, alignment: .top)
+        if !reduceTransparency {
+            // Progressive blur over the bottom ~40%: a blurred copy of
+            // the same photo, masked in from mid-height down.
+            CachedAsyncImage(url: url, animated: false) { Color.clear }
                 .frame(width: width, height: height, alignment: .top)
                 .clipped()
-                .blur(radius: 36)
-                .saturation(1.25)
-                .scaleEffect(1.15)
-            }
-            // Foreground: original aspect ratio, fully visible, anchored
-            // to the top so it starts under the status bar.
-            CachedAsyncImage(url: url, animated: false, contentMode: .fit) {
-                Color.clear
-            }
-            .frame(width: width, height: baseHeight, alignment: .top)
-            if !reduceTransparency {
-                // Progressive blur over the bottom ~40%: a blurred copy of
-                // the same photo, masked in from mid-height down.
-                CachedAsyncImage(url: url, animated: false) { Color.clear }
-                    .frame(width: width, height: height, alignment: .top)
-                    .clipped()
-                    .blur(radius: 28)
-                    .mask {
-                        LinearGradient(stops: [
-                            .init(color: .clear, location: 0.52),
-                            .init(color: .black.opacity(0.55), location: 0.72),
-                            .init(color: .black, location: 0.92),
-                        ], startPoint: .top, endPoint: .bottom)
-                    }
-            }
-            // Color fade into the page color. The start sits high and the
-            // end is fully opaque page color, so the hero's bottom edge is
-            // indistinguishable from the list background below it.
-            LinearGradient(stops: [
-                .init(color: pageColor.opacity(0), location: reduceTransparency ? 0.3 : 0.42),
-                .init(color: pageColor.opacity(0.38), location: 0.62),
-                .init(color: pageColor.opacity(0.78), location: 0.82),
-                .init(color: pageColor, location: 1),
-            ], startPoint: .top, endPoint: .bottom)
-            .frame(width: width, height: height)
+                .blur(radius: 28)
+                .mask {
+                    LinearGradient(stops: [
+                        .init(color: .clear, location: 0.52),
+                        .init(color: .black.opacity(0.55), location: 0.72),
+                        .init(color: .black, location: 0.92),
+                    ], startPoint: .top, endPoint: .bottom)
+                }
         }
+        // Color fade into the page color. The start sits high and the
+        // end is fully opaque page color, so the hero's bottom edge is
+        // indistinguishable from the list background below it.
+        LinearGradient(stops: [
+            .init(color: pageColor.opacity(0), location: reduceTransparency ? 0.3 : 0.42),
+            .init(color: pageColor.opacity(0.38), location: 0.62),
+            .init(color: pageColor.opacity(0.78), location: 0.82),
+            .init(color: pageColor, location: 1),
+        ], startPoint: .top, endPoint: .bottom)
         .frame(width: width, height: height)
-        .clipped()
-        .accessibilityHidden(true)
     }
+    .frame(width: width, height: height)
+    .clipped()
+    .accessibilityHidden(true)
+}
 }
