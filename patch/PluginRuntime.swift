@@ -333,15 +333,15 @@ final class PluginRuntime: @unchecked Sendable {
             }
             // The probe never ran: the script is stuck on its queue.
             let firstDeath: Bool = stateLock.withLock {
-                let first = !isDead
-                isDead = true
+                let first = !self.isDead
+                self.isDead = true
                 return first
             }
             record("error", "watchdog: script stuck, runtime marked dead")
             // Every pending call settles now, not at its own timeout.
             let pending: [(Result<JSONValue, PluginError>) -> Void] = stateLock.withLock {
-                let pending = Array(calls.values)
-                calls.removeAll()
+                let pending = Array(self.calls.values)
+                self.calls.removeAll()
                 return pending
             }
             for finish in pending { finish(.failure(.timedOut)) }
