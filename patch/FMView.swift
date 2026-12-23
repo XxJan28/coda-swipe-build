@@ -256,10 +256,14 @@ struct PersonalFMModeCapsule: View {
 struct PersonalFMModePicker: View {
     @EnvironmentObject private var player: PlayerService
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            ZStack {
+                backdrop
+                ScrollView {
                 // One glass container for every mode face: OS 26 renders them
                 // as shared Liquid Glass, older systems pass through to each
                 // card's compatGlass. Spacing stays under the 12pt card gaps
@@ -273,7 +277,8 @@ struct PersonalFMModePicker: View {
                     }
 
                     Text("场景模式")
-                        .font(Theme.Typography.cardTitle)
+                        .font(Theme.Typography.sectionTitle.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
 
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Theme.Spacing.control),
                                              count: 4),
@@ -292,14 +297,23 @@ struct PersonalFMModePicker: View {
                 }
                 .padding(Theme.Layout.contentInset)
                 }
+                }
+                .scrollContentBackground(.hidden)
             }
             .navigationTitle("漫游模式")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
+            .compatHiddenToolbarBackground()
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
+                    Button {
+                        dismiss()
+                    } label: {
+                        Text("完成")
+                            .font(Theme.Typography.body.weight(.semibold))
+                    }
+                    .tint(Theme.accent)
                 }
             }
         }
@@ -307,6 +321,33 @@ struct PersonalFMModePicker: View {
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
         #endif
+        .modifier(ModePickerSheetBackground())
+    }
+
+    /// Same visual language as the rest of the app: the shared bar material
+    /// (as on the add-to-playlist sheet) so the fluid artwork background
+    /// behind the sheet tints through, washed with the current cover exactly
+    /// like `FMView.backdrop` instead of the opaque system sheet gray.
+    private var backdrop: some View {
+        ZStack {
+            Rectangle().fill(Theme.barMaterial)
+            if !reduceTransparency,
+               let cover = player.currentTrack?.album.picUrl?.resizedImageURL(384) {
+                CachedAsyncImage(url: cover)
+                    .scaledToFill()
+                    .blur(radius: 80)
+                    .opacity(colorScheme == .dark ? 0.45 : 0.3)
+                    .saturation(1.4)
+            }
+            LinearGradient(
+                colors: [.clear, Platform.windowBackgroundColor.opacity(0.6)],
+                startPoint: .top, endPoint: .bottom
+            )
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .animation(AppAnimation.smooth, value: player.currentTrack?.id)
     }
 
     private func pick(_ mode: PersonalFMMode) {
@@ -326,7 +367,7 @@ struct PersonalFMModePicker: View {
                     .foregroundStyle(selected ? Color.white : mode.tintColor)
                     .frame(width: 48, height: 48)
                     .background(selected ? AnyShapeStyle(Theme.accentGradient)
-                                         : AnyShapeStyle(mode.tintColor.opacity(0.14)),
+                                         : AnyShapeStyle(Color.primary.opacity(0.06)),
                                 in: Circle())
                 VStack(alignment: .leading, spacing: Theme.Spacing.micro) {
                     Text(mode.name)
@@ -353,6 +394,8 @@ struct PersonalFMModePicker: View {
                 if selected {
                     shape.fill(Theme.accent.opacity(0.12))
                     shape.strokeBorder(Theme.accent.opacity(0.55), lineWidth: 1.5)
+                } else {
+                    shape.strokeBorder(.primary.opacity(0.06), lineWidth: 0.5)
                 }
             }
             .contentShape(shape)
@@ -373,7 +416,7 @@ struct PersonalFMModePicker: View {
                     .foregroundStyle(selected ? Color.white : mode.tintColor)
                     .frame(width: 44, height: 44)
                     .background(selected ? AnyShapeStyle(mode.tintColor)
-                                         : AnyShapeStyle(mode.tintColor.opacity(0.14)),
+                                         : AnyShapeStyle(Color.primary.opacity(0.06)),
                                 in: Circle())
                 Text(mode.name)
                     .font(Theme.Typography.caption.weight(selected ? .semibold : .regular))
@@ -389,12 +432,32 @@ struct PersonalFMModePicker: View {
                 if selected {
                     shape.fill(Theme.accent.opacity(0.12))
                     shape.strokeBorder(Theme.accent.opacity(0.55), lineWidth: 1.5)
+                } else {
+                    shape.strokeBorder(.primary.opacity(0.06), lineWidth: 0.5)
                 }
             }
             .contentShape(shape)
         }
         .buttonStyle(.pressable)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// The add-to-playlist sheet's background recipe: shared bar material as the
+/// presentation background where available (iOS 16.4+), plain material fill
+/// on older systems and macOS.
+private struct ModePickerSheetBackground: ViewModifier {
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        if #available(iOS 16.4, *) {
+            content.presentationBackground(Theme.barMaterial)
+        } else {
+            content.background(Theme.barMaterial)
+        }
+        #else
+        content.background(Theme.barMaterial)
+        #endif
     }
 }
 
