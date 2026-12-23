@@ -285,7 +285,7 @@ extension CappedDownload {
                     }
                     task.delegate = self
                     // Prefetch yields to the song that is playing.
-                    task.taskPriority = URLSessionTask.lowPriority
+                    task.priority = URLSessionTask.lowPriority
                     self.task = task
                     lock.unlock()
                     task.resume()
@@ -368,7 +368,7 @@ extension CappedDownload {
             let response = self.response ?? task.response
             // A failed resume hands back fresh resume data; keep it so the
             // next run still continues instead of restarting.
-            if let data = (error as NSError?)?.userInfo[NSURLErrorDownloadTaskResumeData] as? Data {
+            if let data = (error as NSError?)?.userInfo[NSURLSessionDownloadTaskResumeData] as? Data {
                 resumeData = data
             }
             lock.unlock()
