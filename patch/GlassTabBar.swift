@@ -342,20 +342,20 @@ struct IOSMiniPlayerBar: View {
         HStack(spacing: presentation.isInline ? 8 : 10) {
             ZStack {
                 artwork(track: frozenTrack ?? player.currentTrack)
-                    .opacity(previewTrack == nil ? 1 : 1 - swipeProgress)
+                    .opacity(previewTrack == nil ? 1 : 1 - Double(swipeProgress))
                 if let previewTrack, swipeOffset != 0 {
                     artwork(track: previewTrack)
-                        .opacity(swipeProgress)
+                        .opacity(Double(swipeProgress))
                 }
             }
 
             ZStack(alignment: .leading) {
                 textSummary(track: frozenTrack ?? player.currentTrack)
-                    .opacity(1 - 0.75 * swipeProgress)
+                    .opacity(1 - 0.75 * Double(swipeProgress))
                     .offset(x: swipeOffset)
                 if let previewTrack, swipeOffset != 0 {
                     textSummary(track: previewTrack)
-                        .opacity(0.25 + 0.75 * swipeProgress)
+                        .opacity(0.25 + 0.75 * Double(swipeProgress))
                         .offset(x: swipeOffset + (swipeOffset < 0 ? pageWidth : -pageWidth))
                 }
             }
@@ -364,10 +364,10 @@ struct IOSMiniPlayerBar: View {
             .mask(
                 LinearGradient(
                     stops: [
-                        .init(color: .black.opacity(1 - 0.9 * swipeProgress), location: 0),
+                        .init(color: .black.opacity(1 - 0.9 * Double(swipeProgress)), location: 0),
                         .init(color: .black, location: 0.12),
                         .init(color: .black, location: 0.88),
-                        .init(color: .black.opacity(1 - 0.9 * swipeProgress), location: 1),
+                        .init(color: .black.opacity(1 - 0.9 * Double(swipeProgress)), location: 1),
                     ],
                     startPoint: .leading, endPoint: .trailing)
             )
