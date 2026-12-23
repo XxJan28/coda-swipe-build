@@ -43,6 +43,15 @@ struct PlaybackFailure: Equatable, Sendable {
     static func describe(_ error: Error) -> String {
         let error = ConnectivityFailure.unwrapped(error)
         if error is CancellationError { return String(localized: "请求被取消") }
+        // Plugins report cancellation as their own error code/message, not
+        // CancellationError; without this it read as a genuine failure.
+        if let plugin = error as? PluginError,
+           plugin.code == "cancelled" || plugin.message.lowercased() == "cancelled" {
+            return String(localized: "请求被取消")
+        }
+        if error.localizedDescription.lowercased() == "cancelled" {
+            return String(localized: "请求被取消")
+        }
         let value = error as NSError
         guard value.domain == NSURLErrorDomain else { return error.localizedDescription }
         switch value.code {
@@ -456,7 +465,13 @@ enum PlaybackSourceResolver {
                 let elapsed = String(format: "%.1f", Date().timeIntervalSince(raceStart))
                 switch answer {
                 case .found(_, let quality): PlaybackDiagnostics.note("  \(name) found \(quality?.rawValue ?? "?") at \(elapsed)s")
-                case .failed(let reason, _): PlaybackDiagnostics.note("  \(name) failed at \(elapsed)s: \(reason)")
+                case .failed(let reason, _):
+                    // A superseded race cancels its losers; that is not a failure.
+                    if reason == PlaybackFailure.describe(CancellationError()) {
+                        PlaybackDiagnostics.note("  \(name) cancelled at \(elapsed)s")
+                    } else {
+                        PlaybackDiagnostics.note("  \(name) failed at \(elapsed)s: \(reason)")
+                    }
                 }
                 return answer
             }
@@ -473,8 +488,10 @@ enum PlaybackSourceResolver {
         let wholeFile = others.contains {
             AudioSourceResolver.timeout(for: $0.id) > AudioSourceResolver.sourceTimeout
         } || (asksOwn && track.provider.descriptor.audioSourceFetchesWholeFile)
-        let hardCap: TimeInterval? = purpose == .playback
-            ? (wholeFile ? AudioSourceResolver.qishuiTimeout : QualityRace.window + 4) : nil
+        // Prefetch also gets a hard cap (window + 4s): without one a slow
+        // source held the prefetch worker until its own long timeout.
+        let hardCap: TimeInterval? = wholeFile
+            ? AudioSourceResolver.qishuiTimeout : QualityRace.window + 4
         let (winner, answers) = await QualityRace.run(
             timed, goal: goal, deadline: deadline,
             playableFloor: purpose == .playback ? .higher : nil, isSlow: { $0.isSlow },

@@ -35,6 +35,21 @@ workflows:
           cp patch/DetailArtworkBackground.swift coda/Sources/Coda/Features/Detail/DetailArtworkBackground.swift
           cp patch/KaraokeGlyphRenderer.swift coda/Sources/Coda/Features/Player/KaraokeGlyphRenderer.swift
           cp patch/LyricsParser.swift coda/Sources/Coda/Core/Models/LyricsParser.swift
+          cp patch/PerformanceMonitor.swift coda/Sources/Coda/Core/Storage/PerformanceMonitor.swift
+          cp patch/AudioSpectrum.swift coda/Sources/Coda/Core/Player/AudioSpectrum.swift
+          cp patch/NowPlayingFluidBackground.swift coda/Sources/Coda/Features/Player/NowPlayingFluidBackground.swift
+          cp patch/AudioPlaybackEngine.swift coda/Sources/Coda/Core/Player/AutoMix/AudioPlaybackEngine.swift
+          cp patch/AutoMixPlaybackCoordinator.swift coda/Sources/Coda/Core/Player/AutoMix/AutoMixPlaybackCoordinator.swift
+          cp patch/BackgroundDownloadTransport.swift coda/Sources/Coda/Core/Storage/BackgroundDownloadTransport.swift
+          cp patch/SyncRepository.swift coda/Sources/Coda/Core/Sync/SyncRepository.swift
+          cp patch/PluginRuntime.swift coda/Sources/Coda/Core/Plugins/PluginRuntime.swift
+          cp patch/PluginManager.swift coda/Sources/Coda/Core/Plugins/PluginManager.swift
+          cp patch/AppleMusicLyricsColumn.swift coda/Sources/Coda/Features/Player/AppleMusicLyricsColumn.swift
+          cp patch/KaraokeLyricLine.swift coda/Sources/Coda/Features/Player/KaraokeLyricLine.swift
+          cp patch/ImageCache.swift coda/Sources/Coda/Core/Storage/ImageCache.swift
+          cp patch/ArtworkPalette.swift coda/Sources/Coda/DesignSystem/ArtworkPalette.swift
+          cp patch/NowPlayingArtworkStore.swift coda/Sources/Coda/Features/Shared/NowPlayingArtworkStore.swift
+          cp patch/PanelRefresh.swift coda/Sources/Coda/Features/Shared/PanelRefresh.swift
       - name: Build unsigned iOS IPA
         script: |
           set -e

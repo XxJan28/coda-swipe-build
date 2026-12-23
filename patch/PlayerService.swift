@@ -478,6 +478,8 @@ final class PlayerService: ObservableObject {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
+                    // Gate the spectrum FFT now, not on the next clock tick.
+                    self.syncSpectrumSamplingEnabled()
                     PlaybackDiagnostics.note("app \(label) playing=\(self.isPlaying) engine=\(self.engine.state) "
                         + "resolving=\(self.trackResolution != nil) at=\(Int(self.progress))")
                 }
@@ -737,6 +739,7 @@ final class PlayerService: ObservableObject {
         }
         engine.pause()
         isPlaying = false
+        syncSpectrumSamplingEnabled()
         AudioSpectrum.shared.reset()
         NowPlayingManager.shared.updateElapsed(progress, rate: 0)
         persistState()
@@ -1226,8 +1229,12 @@ final class PlayerService: ObservableObject {
         #else
         let visible = MainWindowVisibility.shared.isVisible
         #endif
-        if AudioSpectrum.isSamplingEnabled != visible {
-            AudioSpectrum.isSamplingEnabled = visible
+        // Paused audio needs no FFT either; gating on visibility alone kept
+        // sampling (and reporting live) through every pause.
+        let enabled = visible && isPlaying
+        if AudioSpectrum.isSamplingEnabled != enabled {
+            AudioSpectrum.isSamplingEnabled = enabled
+            if !enabled { AudioSpectrum.shared.clearLive() }
         }
     }
 
@@ -1728,6 +1735,7 @@ final class PlayerService: ObservableObject {
         if !skipsLocalCopies, !resolution.isTrial,
            await playBetterLocalCopy(track, than: data?.resolvedAudioQuality?.rawValue ?? data?.level,
                                      generation: generation, resumeAt: resumeAt) { return }
+        guard generation == resolveGeneration else { return }
 
         servedQuality = data?.resolvedAudioQuality?.rawValue ?? data?.level
         servedQishuiQualityOption = track.platformSong?.source == .qishui ? data?.qishuiQualityOption : nil
@@ -1845,6 +1853,9 @@ final class PlayerService: ObservableObject {
                 }
                 guard generation == resolveGeneration else { return nil }
             }
+            // Superseded while the external stream was failing: do not record
+            // a failure (or clear state) for a track nobody is loading anymore.
+            guard generation == resolveGeneration, !requiresActivePlayback || isPlaying else { return nil }
             noteFailure(source: external.id, reason: loadError.map(PlaybackFailure.describe)
                         ?? String(localized: "音频无法播放"))
             await attempts.streamFailed(external.id, pin: external.pin, track: track, error: loadError)
@@ -2042,9 +2053,14 @@ final class PlayerService: ObservableObject {
         let loaded = await engine.load(asset.url, identifier: track.id, startAt: initialPosition,
                                        autoplay: isPlaying, bufferDuration: extendedBuffer ? 16 : 8,
                                        startTimeout: asset.url.isFileURL ? nil : StreamAttempts.noDataTimeout)
+        // Generation check before the result log: a superseded load used to
+        // log "failed" (its engine was torn down under it), a false failure.
+        guard generation == resolveGeneration, installationID == engineInstallationID else {
+            PlaybackDiagnostics.note("load \(track.id) superseded in \(String(format: "%.1f", Date().timeIntervalSince(loadStart)))s")
+            return .superseded
+        }
         PlaybackDiagnostics.note("load \(track.id) \(loaded ? "playing" : "failed") in \(String(format: "%.1f", Date().timeIntervalSince(loadStart)))s"
             + (engine.error.map { " error=\(PlaybackFailure.describe($0))" } ?? ""))
-        guard generation == resolveGeneration, installationID == engineInstallationID else { return .superseded }
         if loaded {
             itemBecameReady(generation: generation)
             if track.platformSong?.source == .qishui, asset.url.isFileURL,
@@ -2406,6 +2422,9 @@ final class PlayerService: ObservableObject {
             self?.autoMixStatus.update(progress: progress)
         }
         autoMix.onPlaybackHandoff = { [weak self] context in self?.adoptAutoMixTrack(context) }
+        autoMix.onPreparationFailed = { reason in
+            RunLog.warning(.playback, "自动混音准备失败，将直接切歌：\(reason)")
+        }
         autoMix.onTransitionCompleted = { [weak self] context in
             guard let self else { return }
             PlaybackDiagnostics.note("automix done \(context.incoming.id)")

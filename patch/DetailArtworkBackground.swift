@@ -62,6 +62,9 @@ actor DetailArtworkProvider {
 
     private var inflight: [URL: Task<DetailArtworkAssets?, Never>] = [:]
 
+    /// Memory warning: blurred detail backgrounds are reconstructible.
+    func clearCache() { cache.removeAllObjects() }
+
     func cachedAssets(for url: URL) -> DetailArtworkAssets? {
         cache.object(forKey: url as NSURL)?.assets
     }

@@ -299,7 +299,7 @@ struct NowPlayingView: View {
         #endif
         // The flowing background rests while the motion cover hides it.
         return NowPlayingFluidBackground(artwork: artworkImage, artworkKey: player.currentTrack?.album.picUrl,
-                                         colors: colors, playing: player.isPlaying && !immersive)
+                                         colors: colors, playing: player.isPlaying && player.showNowPlaying && !immersive)
             .environment(\.colorScheme, backgroundColorScheme)
             #if os(iOS)
             .overlay {
@@ -336,7 +336,7 @@ struct NowPlayingView: View {
     }
 
     private var currentArtworkURL: URL? {
-        player.currentTrack?.album.picUrl?.resizedImageURL(1536)
+        player.currentTrack?.album.picUrl?.resizedImageURL(1024)
     }
 
     private func loadArtwork() async {
