@@ -193,7 +193,10 @@ struct FMView: View {
             .help("下一首")
 
             if let track {
-                LikeButton(track: track, size: 16)
+                // `side: 48` makes the button's own hit area fill the circle;
+                // LikeButton's fixed 26pt side left only the icon tappable
+                // inside this 48pt frame. Same action and icon size.
+                PlayerFavoriteButton(track: track, size: 16, side: 48)
                     .frame(width: 48, height: 48)
                     .background(.primary.opacity(0.06), in: Circle())
             }

@@ -45,8 +45,11 @@ enum AudioSourceTiers {
 
 private func candidates(_ songs: [ProviderSong]) -> [AudioSourceCandidate<ProviderSong>] {
     songs.map {
-        AudioSourceCandidate(title: $0.name, artist: $0.artists, album: $0.album,
-                         durationMS: Int($0.duration * 1000), payload: $0)
+        // A server duration can be NaN, infinite or absurd; clamp to a day
+        // (far past any track) so the millisecond conversion cannot trap.
+        let seconds = $0.duration.isFinite ? min(max($0.duration, 0), 86_400) : 0
+        return AudioSourceCandidate(title: $0.name, artist: $0.artists, album: $0.album,
+                                    durationMS: Int(seconds * 1000), payload: $0)
     }
 }
 

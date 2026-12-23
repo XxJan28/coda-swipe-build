@@ -52,6 +52,22 @@ workflows:
           cp patch/PanelRefresh.swift coda/Sources/Coda/Features/Shared/PanelRefresh.swift
           cp patch/NowPlayingPresentation.swift coda/Sources/Coda/Features/Player/NowPlayingPresentation.swift
           cp patch/SearchView.swift coda/Sources/Coda/Features/Pages/SearchView.swift
+          cp patch/EncryptedAudio.swift coda/Sources/Coda/Core/Decryption/EncryptedAudio.swift
+          cp patch/JSONValue.swift coda/Sources/Coda/Core/Models/JSONValue.swift
+          cp patch/LXScriptRuntime.swift coda/Sources/Coda/Core/Player/AudioSources/CustomSource/LXScriptRuntime.swift
+          cp patch/AutoMixAudioAnalyzer.swift coda/Sources/Coda/Core/Player/AutoMix/AutoMixAudioAnalyzer.swift
+          cp patch/LyricsCursor.swift coda/Sources/Coda/Core/Player/LyricsCursor.swift
+          cp patch/WholeFileDownload.swift coda/Sources/Coda/Core/Player/WholeFileDownload.swift
+          cp patch/PluginArchive.swift coda/Sources/Coda/Core/Plugins/PluginArchive.swift
+          cp patch/PluginCrypto.swift coda/Sources/Coda/Core/Plugins/PluginCrypto.swift
+          cp patch/PluginManifest.swift coda/Sources/Coda/Core/Plugins/PluginManifest.swift
+          cp patch/Components.swift coda/Sources/Coda/DesignSystem/Components.swift
+          cp patch/LibraryPages.swift coda/Sources/Coda/Features/Pages/LibraryPages.swift
+          cp patch/PluginInterface.swift coda/Sources/Coda/Features/Pages/Plugins/PluginInterface.swift
+          cp patch/PluginWebPage.swift coda/Sources/Coda/Features/Pages/Plugins/PluginWebPage.swift
+          cp patch/AggregateLibrarySections.swift coda/Sources/Coda/Features/Shared/AggregateLibrarySections.swift
+          cp patch/TrackDownloadButton.swift coda/Sources/Coda/Features/Shared/TrackDownloadButton.swift
+          cp patch/TrackList.swift coda/Sources/Coda/Features/Shared/TrackList.swift
       - name: Build unsigned iOS IPA
         script: |
           set -e

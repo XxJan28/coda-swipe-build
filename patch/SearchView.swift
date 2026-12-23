@@ -628,18 +628,74 @@ struct SearchKindView: View {
 
     var body: some View {
         ScenePreservingScrollView {
-            VStack(alignment: .leading, spacing: 0) {
+            // Lazy so the load-more sentinel below is only created (and its
+            // `onAppear` only fires) when scrolling nears the bottom.
+            LazyVStack(alignment: .leading, spacing: 0) {
                 SearchResultsView(model: session.model(aggregating: route.source != .current),
                                   query: route.query,
                                   merged: route.source == .merged ? session : nil,
                                   providers: mode.searchProviders,
                                   source: route.source)
+                SearchLoadMoreSentinel(model: session.model(aggregating: route.source != .current),
+                                       kind: route.kind)
                 PlayerClearanceSpacer()
             }
             .padding(.top, Theme.Layout.contentInset)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .navigationTitle(LocalizedStringKey(route.kind.rawValue))
+    }
+}
+
+/// Bottom sentinel of a full search-results page: appearing triggers the
+/// next page for every kind (songs previously relied on the last row, card
+/// kinds had no trigger at all). Duplicate triggers are rejected by the
+/// model, which sets its loading flag synchronously on the main actor
+/// before awaiting; the sentinel also removes itself while loading or on
+/// error, so it cannot refire until a page has actually been appended.
+private struct SearchLoadMoreSentinel: View {
+    @ObservedObject var model: SearchViewModel
+    let kind: SearchViewModel.Tab
+
+    private var hasMore: Bool {
+        kind == .songs ? model.hasMoreSongs : model.horizontalLoading(for: kind).hasMore
+    }
+    private var isLoading: Bool {
+        kind == .songs ? model.isLoadingMoreSongs : model.horizontalLoading(for: kind).isLoading
+    }
+    private var error: String? {
+        kind == .songs ? model.songPageError : model.horizontalLoading(for: kind).error
+    }
+
+    var body: some View {
+        if isLoading {
+            // The songs list already shows its loading skeleton as a footer.
+            if kind != .songs {
+                ProgressView().controlSize(.small)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .accessibilityLabel("正在加载更多")
+            }
+        } else if error != nil {
+            // The songs list already shows its retry footer.
+            if kind != .songs {
+                Button("加载更多失败，点击重试") { requestMore() }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+        } else if hasMore {
+            Color.clear
+                .frame(height: 1)
+                .accessibilityHidden(true)
+                .onAppear { requestMore() }
+        }
+    }
+
+    private func requestMore() {
+        guard !isLoading else { return }
+        Task {
+            if kind == .songs { await model.loadMoreSongs() }
+            else { await model.loadMoreCards(kind) }
+        }
     }
 }
 

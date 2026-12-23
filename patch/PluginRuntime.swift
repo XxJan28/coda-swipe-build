@@ -135,9 +135,19 @@ final class PluginRuntime: @unchecked Sendable {
     var onRegistration: (@Sendable (String, PluginSourceRegistration) -> Void)?
     /// Called for each line the plugin logs at warning or error level.
     var onLog: (@Sendable (String, String) -> Void)?
+    /// Called once, off the plugin queue, when the watchdog finds the script
+    /// stuck (a dead loop): the runtime must not be reused.
+    var onDeath: (@Sendable () -> Void)?
+
+    /// The most a `net.fetch` / `net.upload` response may carry into memory.
+    static let maxResponseBytes = 32 * 1024 * 1024
+    /// How long the watchdog waits for its probe after a call times out
+    /// before calling the script stuck. A slow network answers the probe at
+    /// once; a dead loop never does.
+    static let watchdogGrace: TimeInterval = 1
 
     private let queue: DispatchQueue
-    private let session: URLSession
+    private let sessionConfiguration: URLSessionConfiguration
     private var context: JSContext?
     private var calls: [Int: (Result<JSONValue, PluginError>) -> Void] = [:]
     private var nextCall = 1
@@ -145,6 +155,16 @@ final class PluginRuntime: @unchecked Sendable {
     private var files: [String: URL] = [:]
     private var pages: [String: any PluginPage] = [:]
     private var isClosed = false
+    /// Guards `calls`, `nextCall`, `isDead` and `isStopped`: the watchdog and
+    /// cancellation finish calls from off the plugin queue, which a stuck
+    /// script may be occupying.
+    private let stateLock = NSLock()
+    private var isDead = false
+    private var isStopped = false
+
+    /// The watchdog found the script stuck; never reused, calls fail fast.
+    var dead: Bool { stateLock.withLock { isDead } }
+    private var stopped: Bool { stateLock.withLock { isStopped } }
 
     /// `protocolClasses` replaces the network in tests (recorded responses).
     init(manifest: PluginManifest, directory: URL, dataDirectory: URL, legacyKeys: Set<String>,
@@ -163,10 +183,8 @@ final class PluginRuntime: @unchecked Sendable {
         configuration.timeoutIntervalForRequest = 20
         configuration.timeoutIntervalForResource = Self.uploadTimeout
         if let protocolClasses { configuration.protocolClasses = protocolClasses }
-        session = URLSession(configuration: configuration)
+        sessionConfiguration = configuration
     }
-
-    deinit { session.invalidateAndCancel() }
 
     var sourceRegistrations: [String: PluginSourceRegistration] { registrationsLock.withLock { $0 } }
 
@@ -184,9 +202,17 @@ final class PluginRuntime: @unchecked Sendable {
 
     /// Evaluates the plugin and runs its `activate(coda)`.
     func start() async throws {
+        guard !dead, !stopped else { throw PluginError.notRunning }
         let script: String
         do {
-            script = try String(contentsOf: directory.appendingPathComponent(manifest.main), encoding: .utf8)
+            guard let url = PluginManifest.containedURL(manifest.main, in: directory),
+                  let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  values.isRegularFile == true, (values.fileSize ?? 0) <= Self.maxResponseBytes else {
+                throw PluginError.host("script", String(localized: "插件入口文件无效"))
+            }
+            script = try String(contentsOf: url, encoding: .utf8)
+        } catch let error as PluginError {
+            throw error
         } catch {
             throw PluginError.host("script", String(localized: "读不到插件脚本：\(error.localizedDescription)"))
         }
@@ -214,15 +240,21 @@ final class PluginRuntime: @unchecked Sendable {
         }
     }
 
-    /// Runs the plugin's clean-up and releases the context.
+    /// Runs the plugin's clean-up and releases the context. The stopped flag
+    /// and pending calls settle at once, even if a stuck script is holding
+    /// the queue and the clean-up below never runs.
     func stop() {
+        let pending: [(Result<JSONValue, PluginError>) -> Void] = stateLock.withLock {
+            isStopped = true
+            let pending = Array(calls.values)
+            calls.removeAll()
+            return pending
+        }
+        for finish in pending { finish(.failure(.notRunning)) }
         queue.async { [self] in
             guard !isClosed else { return }
-            if let context { context.objectForKeyedSubscript("__coda_deactivate__")?.call(withArguments: []) }
+            if !dead, let context { context.objectForKeyedSubscript("__coda_deactivate__")?.call(withArguments: []) }
             isClosed = true
-            let pending = calls
-            calls.removeAll()
-            for (_, finish) in pending { finish(.failure(.notRunning)) }
             context = nil
             for url in files.values { url.stopAccessingSecurityScopedResource() }
             files.removeAll()
@@ -239,9 +271,10 @@ final class PluginRuntime: @unchecked Sendable {
     /// `timeout` is the host's own choice; a plugin's wish goes through `streamTimeout`.
     func invoke(source: String, capability: String, member: String, _ arguments: [JSONValue] = [],
                 timeout: TimeInterval? = nil) async throws -> JSONValue {
+        guard !dead, !stopped else { throw PluginError.notRunning }
         let argumentsJSON = String(decoding: (try? JSONEncoder().encode(arguments)) ?? Data("[]".utf8), as: UTF8.self)
         return try await run(timeout: timeout ?? Self.callTimeout) { [self] id in
-            guard let context, !isClosed else { throw PluginError.notRunning }
+            guard let context, !isClosed, !dead else { throw PluginError.notRunning }
             context.objectForKeyedSubscript("__coda_invoke__")?.call(withArguments: [id, source, capability, member, argumentsJSON])
             if let error = takeException(context) { throw PluginError.host("script", error) }
         }
@@ -254,33 +287,70 @@ final class PluginRuntime: @unchecked Sendable {
     }
 
     /// Starts a call on the queue and waits for the plugin to settle it.
+    /// The timeout runs on a global queue, never the plugin's: a script in a
+    /// dead loop holds its own queue, and the caller (bootstrap included)
+    /// must still be released. When a call times out, a probe is queued
+    /// behind the script — if it does not run within the grace period the
+    /// script is stuck, the runtime is marked dead and never reused; if it
+    /// runs, the plugin was merely slow and stays alive.
     private func run(timeout: TimeInterval, _ start: @escaping (Int) throws -> Void) async throws -> JSONValue {
         let box = CallBox()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<JSONValue, Error>) in
-                queue.async { [self] in
+                let id: Int = stateLock.withLock {
                     let id = nextCall
                     nextCall += 1
                     box.id = id
                     calls[id] = { result in continuation.resume(with: result.mapError { $0 as Error }) }
+                    return id
+                }
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + timeout) { [weak self] in
+                    self?.watchdog(id)
+                }
+                queue.async { [self] in
+                    guard !dead, !stopped else { finish(id, .failure(.notRunning)); return }
                     do { try start(id) } catch {
                         finish(id, .failure(error as? PluginError ?? .host("script", error.localizedDescription)))
-                        return
                     }
-                    queue.asyncAfter(deadline: .now() + timeout) { [weak self] in self?.finish(id, .failure(.timedOut)) }
                 }
             }
         } onCancel: {
-            queue.async { [weak self] in
-                if let id = box.id { self?.finish(id, .failure(.host("cancelled", "cancelled"))) }
-            }
+            if let id = box.id { finish(id, .failure(.host("cancelled", "cancelled"))) }
         }
     }
 
     private final class CallBox: @unchecked Sendable { var id: Int? }
 
+    private func watchdog(_ id: Int) {
+        guard stateLock.withLock({ calls[id] != nil }) else { return }
+        let probe = OSAllocatedUnfairLock(initialState: false)
+        queue.async { probe.withLock { $0 = true } }
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + Self.watchdogGrace) { [weak self] in
+            guard let self else { return }
+            if probe.withLock({ $0 }) {
+                finish(id, .failure(.timedOut))
+                return
+            }
+            // The probe never ran: the script is stuck on its queue.
+            let firstDeath: Bool = stateLock.withLock {
+                let first = !isDead
+                isDead = true
+                return first
+            }
+            record("error", "watchdog: script stuck, runtime marked dead")
+            // Every pending call settles now, not at its own timeout.
+            let pending: [(Result<JSONValue, PluginError>) -> Void] = stateLock.withLock {
+                let pending = Array(calls.values)
+                calls.removeAll()
+                return pending
+            }
+            for finish in pending { finish(.failure(.timedOut)) }
+            if firstDeath { onDeath?() }
+        }
+    }
+
     private func finish(_ id: Int, _ result: Result<JSONValue, PluginError>) {
-        calls.removeValue(forKey: id)?(result)
+        stateLock.withLock { calls.removeValue(forKey: id) }?(result)
     }
 
     private func takeException(_ context: JSContext) -> String? {
@@ -334,7 +404,7 @@ final class PluginRuntime: @unchecked Sendable {
             guard let self else { return }
             if ok {
                 let text = value.toString() ?? "null"
-                guard let callback = self.calls.removeValue(forKey: id) else { return }
+                guard let callback = self.stateLock.withLock({ self.calls.removeValue(forKey: id) }) else { return }
                 Self.decodeQueue.async {
                     let decoded = (try? JSONDecoder().decode(JSONValue.self, from: Data(text.utf8))) ?? .null
                     callback(.success(decoded))
@@ -360,13 +430,19 @@ final class PluginRuntime: @unchecked Sendable {
         for source in manifest.sources { sources[source.id] = ["requires": source.requires] }
         let language = Locale.preferredLanguages.first ?? "zh-Hans"
         var locales: [String: Any] = [:]
-        if let folder = manifest.locales {
-            let url = directory.appendingPathComponent(folder, isDirectory: true)
+        if let folder = manifest.locales, let url = PluginManifest.containedURL(folder, in: directory) {
             for file in (try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)) ?? []
             where file.pathExtension == "json" {
-                if let data = try? Data(contentsOf: file), let object = try? JSONSerialization.jsonObject(with: data) {
-                    locales[file.deletingPathExtension().lastPathComponent] = object
-                }
+                // Each table must resolve inside the package too: a symlinked
+                // file must not read outside it.
+                guard let contained = PluginManifest.containedURL(
+                        (folder.hasSuffix("/") ? String(folder.dropLast()) : folder) + "/" + file.lastPathComponent,
+                        in: directory),
+                      let values = try? contained.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                      values.isRegularFile == true, (values.fileSize ?? 0) <= 8 * 1024 * 1024,
+                      let data = try? Data(contentsOf: contained),
+                      let object = try? JSONSerialization.jsonObject(with: data) else { continue }
+                locales[file.deletingPathExtension().lastPathComponent] = object
             }
         }
         #if os(macOS)
@@ -531,7 +607,8 @@ final class PluginRuntime: @unchecked Sendable {
             }
         case "decrypt.lrcxFactors": return value(ContentDecryption.lrcxFactors(in: string(0) ?? ""))
         case "decrypt.lrcxTiming":
-            guard let timing = ContentDecryption.lrcxWordTiming(Int(arg(0)?.toDouble() ?? 0), Int(arg(1)?.toDouble() ?? 0),
+            guard let timing = ContentDecryption.lrcxWordTiming(Int(Self.clamped(arg(0)?.toDouble() ?? 0, to: -1_000_000_000...1_000_000_000, nan: 0)),
+                                                                  Int(Self.clamped(arg(1)?.toDouble() ?? 0, to: -1_000_000_000...1_000_000_000, nan: 0)),
                                                                   factors: Int(arg(2)?.toInt32() ?? 11)) else { return JSValue(nullIn: context) }
             return value(["start": timing.start, "duration": timing.duration])
 
@@ -547,6 +624,9 @@ final class PluginRuntime: @unchecked Sendable {
             try requirePermission("net")
             guard let cookie = arg(0)?.toDictionary() as? [String: Any], let name = cookie["name"] as? String,
                   let domain = cookie["domain"] as? String else { throw HostFailure("invalid-argument", "cookie needs name and domain") }
+            guard manifest.allows(cookieDomain: domain) else {
+                throw HostFailure("permission-denied", "Cookie domain \(domain) is not listed in plugin.json hosts")
+            }
             let expires = (cookie["expires"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) }
             cookies.set(name: name, value: cookie["value"].map { "\($0)" } ?? "", domain: domain,
                         path: cookie["path"] as? String ?? "/", expires: expires)
@@ -619,7 +699,7 @@ final class PluginRuntime: @unchecked Sendable {
                 let request = try netRequest(args.first)
                 let body: Data? = args.count > 1 && !args[1].isNull && !args[1].isUndefined ? JSBytes.data(args[1]) : nil
                 let options = args.first?.toDictionary() as? [String: Any] ?? [:]
-                let redirect = RedirectControl.Mode(rawValue: options["redirect"] as? String ?? "") ?? .follow
+                let redirect = CappedCollector.Mode(rawValue: options["redirect"] as? String ?? "") ?? .follow
                 let useCookies = options["cookies"] as? Bool ?? true
                 Task { [weak self] in
                     guard let self else { return }
@@ -632,8 +712,12 @@ final class PluginRuntime: @unchecked Sendable {
                 guard let handle = options["file"] as? String, let file = files[handle] else {
                     throw HostFailure("invalid-argument", "Unknown file handle")
                 }
-                let offset = (options["offset"] as? NSNumber)?.uint64Value ?? 0
-                let length = (options["length"] as? NSNumber)?.int64Value ?? -1
+                // Clamped before converting: a negative or huge JS number
+                // must not wrap (uint64Value) or trap on conversion.
+                let offset = UInt64(Self.clamped((options["offset"] as? NSNumber)?.doubleValue ?? 0,
+                                                 to: 0...9_007_199_254_740_992, nan: 0))
+                let length = Int64(Self.clamped((options["length"] as? NSNumber)?.doubleValue ?? -1,
+                                                to: -1...9_007_199_254_740_992, nan: -1))
                 if request.httpMethod == "GET" { request.httpMethod = "POST" }
                 let useCookies = options["cookies"] as? Bool ?? true
                 Task { [weak self] in
@@ -667,9 +751,12 @@ final class PluginRuntime: @unchecked Sendable {
                 }
             case "files.read":
                 guard let handle = args.first?.toString(), let file = files[handle] else { throw HostFailure("invalid-argument", "Unknown file handle") }
-                let offset = UInt64(max(0, args.count > 1 ? args[1].toDouble() : 0))
+                let offset = UInt64(Self.clamped(args.count > 1 ? args[1].toDouble() : 0,
+                                                 to: 0...9_007_199_254_740_992, nan: 0))
                 let requested = args.count > 2 ? args[2].toDouble() : -1
-                let length = requested < 0 ? 4 * 1024 * 1024 : min(Int(requested), 16 * 1024 * 1024)
+                // Clamp in Double first: Int(Infinity) / Int(NaN) would trap.
+                let length = requested.isNaN || requested < 0 ? 4 * 1024 * 1024
+                    : Int(min(requested, Double(16 * 1024 * 1024)))
                 Task.detached { [weak self] in
                     do {
                         let handle = try FileHandle(forReadingFrom: file)
@@ -685,15 +772,39 @@ final class PluginRuntime: @unchecked Sendable {
             case "ui.webSession":
                 try requirePermission("ui.web")
                 let options = args.first?.toDictionary() as? [String: Any] ?? [:]
-                guard let address = options["url"] as? String, let url = URL(string: address), url.scheme?.hasPrefix("http") == true else {
+                guard let address = options["url"] as? String, let url = URL(string: address),
+                      let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+                      let host = url.host else {
                     throw HostFailure("invalid-argument", "openWebSession needs an http(s) url")
+                }
+                // The page, where it may finish, and the cookies planted in it
+                // are all bound to the declared hosts, like `net.fetch`. The
+                // one exception is a loopback finish address (the OAuth
+                // redirect pattern): it is never loaded, only matched.
+                guard manifest.allows(host: host) else {
+                    throw HostFailure("permission-denied", "Host \(host) is not listed in plugin.json hosts")
                 }
                 let finish = options["finish"] as? [String: Any] ?? options["finishWhen"] as? [String: Any] ?? [:]
                 func list(_ value: Any?) -> [String] { (value as? [String]) ?? (value as? String).map { [$0] } ?? [] }
+                let finishPrefixes = list(finish["urlPrefix"])
+                for prefix in finishPrefixes {
+                    guard let target = URL(string: prefix), let targetScheme = target.scheme?.lowercased(),
+                          ["http", "https"].contains(targetScheme), let targetHost = target.host,
+                          manifest.allows(host: targetHost) || Self.isLoopback(targetHost) else {
+                        throw HostFailure("permission-denied", "Finish address \(prefix) is not listed in plugin.json hosts")
+                    }
+                }
+                let planted = (options["cookies"] as? [[String: Any]] ?? []).map { $0.mapValues { "\($0)" } }
+                for cookie in planted {
+                    let domain = cookie["domain"] ?? host
+                    guard manifest.allows(cookieDomain: domain) else {
+                        throw HostFailure("permission-denied", "Cookie domain \(domain) is not listed in plugin.json hosts")
+                    }
+                }
                 let request = PluginWebSessionRequest(
                     url: url, userAgent: options["userAgent"] as? String, title: options["title"] as? String,
-                    finishCookies: list(finish["cookie"]), finishURLPrefixes: list(finish["urlPrefix"]),
-                    cookies: (options["cookies"] as? [[String: Any]] ?? []).map { $0.mapValues { "\($0)" } },
+                    finishCookies: list(finish["cookie"]), finishURLPrefixes: finishPrefixes,
+                    cookies: planted,
                     finishButton: finish["button"] as? String)
                 let manifest = manifest
                 Task { @MainActor in
@@ -779,13 +890,17 @@ final class PluginRuntime: @unchecked Sendable {
 
     /// A JavaScript file of the plugin's own package.
     private func packageScript(_ path: String) throws -> String {
-        guard !path.isEmpty, !path.hasPrefix("/"), path.hasSuffix(".js"), !path.split(separator: "/").contains("..") else {
-            throw HostFailure("invalid-argument", "Bad script path")
-        }
-        guard let text = try? String(contentsOf: directory.appendingPathComponent(path), encoding: .utf8) else {
+        guard path.hasSuffix(".js"), let url = PluginManifest.containedURL(path, in: directory),
+              let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true, (values.fileSize ?? 0) <= Self.maxResponseBytes,
+              let text = try? String(contentsOf: url, encoding: .utf8) else {
             throw HostFailure("invalid-argument", "No script \(path) in the package")
         }
         return text
+    }
+
+    static func isLoopback(_ host: String) -> Bool {
+        ["localhost", "127.0.0.1", "::1"].contains(host.lowercased())
     }
 
     private static func pluginError(_ error: Error) -> PluginError {
@@ -831,38 +946,111 @@ final class PluginRuntime: @unchecked Sendable {
         return request
     }
 
-    private final class RedirectControl: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    /// Collects one response under a size cap, enforcing the redirect mode
+    /// and host list on the way. A fresh session per request carries it as
+    /// the data delegate, so an oversized body is cancelled as it arrives
+    /// instead of landing in memory whole.
+    private final class CappedCollector: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         enum Mode: String { case follow, manual, error }
         let mode: Mode
         let allows: (URL) -> Bool
-        var redirected = false
+        let limit: Int
+        var onProgress: ((Int64, Int64) -> Void)?
+        private(set) var redirected = false
         /// A redirect met in `error` mode, which fails the request.
-        var refused = false
-        init(mode: Mode, allows: @escaping (URL) -> Bool) {
+        private(set) var refused = false
+        private var data = Data()
+        private var received: URLResponse?
+        private var continuation: CheckedContinuation<(Data, URLResponse), Error>?
+        private var lastProgress = Date.distantPast
+        private let lock = NSLock()
+
+        init(mode: Mode, limit: Int, allows: @escaping (URL) -> Bool) {
             self.mode = mode
+            self.limit = limit
             self.allows = allows
         }
+
+        func run(_ start: (CheckedContinuation<(Data, URLResponse), Error>) -> Void) async throws -> (Data, URLResponse) {
+            try await withCheckedThrowingContinuation { continuation in
+                lock.withLock { self.continuation = continuation }
+                start(continuation)
+            }
+        }
+
+        private func finish(_ result: Result<(Data, URLResponse), Error>) {
+            lock.withLock { () -> CheckedContinuation<(Data, URLResponse), Error>? in
+                let continuation = self.continuation
+                self.continuation = nil
+                return continuation
+            }?.resume(with: result)
+        }
+
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                        newRequest request: URLRequest) async -> URLRequest? {
+                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
             if mode == .error { refused = true }
-            guard mode == .follow, let url = request.url, allows(url) else { return nil }
+            guard mode == .follow, let url = request.url, allows(url) else { completionHandler(nil); return }
             redirected = true
-            return request
+            completionHandler(request)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+            received = response
+            if response.expectedContentLength > Int64(limit) {
+                completionHandler(.cancel)
+                finish(.failure(PluginError.host("response-too-large", "Response exceeds \(limit) bytes")))
+            } else {
+                completionHandler(.allow)
+            }
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
+            data.append(chunk)
+            if data.count > limit {
+                dataTask.cancel()
+                finish(.failure(PluginError.host("response-too-large", "Response exceeds \(limit) bytes")))
+            }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
+                        totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+            guard Date().timeIntervalSince(lastProgress) > 0.2 || totalBytesSent == totalBytesExpectedToSend else { return }
+            lastProgress = Date()
+            onProgress?(totalBytesSent, totalBytesExpectedToSend)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            if let error {
+                finish(.failure(error))
+            } else if let received {
+                finish(.success((data, received)))
+            } else {
+                finish(.failure(URLError(.badServerResponse)))
+            }
         }
     }
 
-    private func perform(_ request: URLRequest, body: Data?, redirect: RedirectControl.Mode, cookies useCookies: Bool) async -> Result<Any, PluginError> {
+    private func perform(_ request: URLRequest, body: Data?, redirect: CappedCollector.Mode,
+                         cookies useCookies: Bool) async -> Result<Any, PluginError> {
         var request = request
         if let body { request.httpBody = body }
         if useCookies, let url = request.url, request.value(forHTTPHeaderField: "Cookie") == nil, let header = cookies.header(for: url) {
             request.setValue(header, forHTTPHeaderField: "Cookie")
         }
         let manifest = manifest
-        let control = RedirectControl(mode: redirect) { url in url.host.map(manifest.allows(host:)) ?? false }
+        let collector = CappedCollector(mode: redirect, limit: Self.maxResponseBytes) {
+            $0.host.map(manifest.allows(host:)) ?? false
+        }
+        let session = URLSession(configuration: sessionConfiguration, delegate: collector, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
         do {
-            let (data, received) = try await session.data(for: request, delegate: control)
-            if control.refused { return .failure(.host("network", "Unexpected redirect")) }
-            return .success(response(from: received, data: data, request: request, useCookies: useCookies, redirected: control.redirected))
+            let (data, received) = try await collector.run { _ in session.dataTask(with: request).resume() }
+            if collector.refused { return .failure(.host("network", "Unexpected redirect")) }
+            return .success(response(from: received, data: data, request: request, useCookies: useCookies,
+                                     redirected: collector.redirected))
+        } catch let error as PluginError {
+            return .failure(error)
         } catch {
             return .failure(.host("network", error.localizedDescription))
         }
@@ -876,37 +1064,45 @@ final class PluginRuntime: @unchecked Sendable {
         }
         do {
             let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-            let progress = UploadProgress { [weak self] sent, total in
+            let manifest = manifest
+            // Uploads never follow redirects to another host either.
+            let collector = CappedCollector(mode: .follow, limit: Self.maxResponseBytes) {
+                $0.host.map(manifest.allows(host:)) ?? false
+            }
+            collector.onProgress = { [weak self] sent, total in
                 self?.queue.async { [weak self] in
                     self?.context?.objectForKeyedSubscript("__coda_progress__")?.call(withArguments: [progressID, sent, total])
                 }
             }
+            let session = URLSession(configuration: sessionConfiguration, delegate: collector, delegateQueue: nil)
+            defer { session.finishTasksAndInvalidate() }
             let data: Data, response: URLResponse
             if offset == 0, length < 0 {
-                (data, response) = try await session.upload(for: request, fromFile: file, delegate: progress)
+                (data, response) = try await collector.run { _ in
+                    session.uploadTask(with: request, fromFile: file).resume()
+                }
             } else {
                 let handle = try FileHandle(forReadingFrom: file)
                 defer { try? handle.close() }
                 try handle.seek(toOffset: offset)
-                let count = length < 0 ? size - Int(offset) : Int(length)
-                let chunk = try handle.read(upToCount: max(0, count)) ?? Data()
-                (data, response) = try await session.upload(for: request, from: chunk, delegate: progress)
+                // Int(offset) would trap past Int.max; past EOF there is
+                // simply nothing to read. The chunk stays within 64 MB.
+                let available = offset < UInt64(size) ? size - Int(offset) : 0
+                let count = length < 0 ? available : min(Int(length), available)
+                guard length <= 64 * 1024 * 1024, count <= 64 * 1024 * 1024 else {
+                    return .failure(.host("invalid-argument", "Upload chunk exceeds 64 MB"))
+                }
+                let chunk = try handle.read(upToCount: count) ?? Data()
+                (data, response) = try await collector.run { _ in
+                    session.uploadTask(with: request, from: chunk).resume()
+                }
             }
-            return .success(self.response(from: response, data: data, request: request, useCookies: useCookies, redirected: false))
+            return .success(self.response(from: response, data: data, request: request, useCookies: useCookies,
+                                          redirected: collector.redirected))
+        } catch let error as PluginError {
+            return .failure(error)
         } catch {
             return .failure(.host("network", error.localizedDescription))
-        }
-    }
-
-    private final class UploadProgress: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-        let report: (Int64, Int64) -> Void
-        private var last = Date.distantPast
-        init(report: @escaping (Int64, Int64) -> Void) { self.report = report }
-        func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
-                        totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
-            guard Date().timeIntervalSince(last) > 0.2 || totalBytesSent == totalBytesExpectedToSend else { return }
-            last = Date()
-            report(totalBytesSent, totalBytesExpectedToSend)
         }
     }
 
@@ -917,7 +1113,9 @@ final class PluginRuntime: @unchecked Sendable {
         var setCookies: [String] = []
         if let http, let url = http.url ?? request.url {
             if #available(iOS 13.0, macOS 10.15, *), let raw = http.value(forHTTPHeaderField: "Set-Cookie") {
-                setCookies = HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": raw], for: url).map { "\($0.name)=\($0.value)" }
+                setCookies = HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": raw], for: url)
+                    .filter { manifest.allows(cookieDomain: $0.domain) }
+                    .map { "\($0.name)=\($0.value)" }
             }
             if useCookies { cookies.store(from: http, url: url) }
         }
@@ -926,6 +1124,13 @@ final class PluginRuntime: @unchecked Sendable {
     }
 
     // MARK: Helpers
+
+    /// A plugin-supplied number held inside `range` (NaN becomes `nan`), so
+    /// converting it to an integer afterwards can neither trap nor wrap.
+    /// Bounds stay within 2^53, where Double integers are exact.
+    private static func clamped(_ value: Double, to range: ClosedRange<Double>, nan: Double) -> Double {
+        value.isNaN ? nan : min(max(value, range.lowerBound), range.upperBound)
+    }
 
     private static func padded(_ base64: String) -> String {
         let remainder = base64.count % 4

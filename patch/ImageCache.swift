@@ -10,6 +10,14 @@ import UIKit
 /// Two-tier (memory + disk) image cache with in-flight request coalescing.
 actor ImageCache {
     static let shared = ImageCache()
+    /// One cover, bounded: an original-size JPEG/PNG cover is a few MB;
+    /// 20 MiB leaves room for a large PNG while a hostile or broken server
+    /// cannot stream unbounded data into memory and the disk cache.
+    static let maximumImageBytes: Int64 = 20 * 1024 * 1024
+    /// Longest decoded edge, whatever size a URL asks for: 4096px is past
+    /// every surface (1024 is the largest requested) and bounds the pixel
+    /// allocation a crafted `param=` or fragment limit can demand.
+    static let maximumPixelDimension = 4096
     typealias CachedImageHandler = @MainActor @Sendable (PlatformImage) -> Void
 
     private final class Entry {
@@ -79,6 +87,16 @@ actor ImageCache {
         return OfflineMetadataStore.shared.cachedArtworkData(url: url, scope: scope)
     }
 
+    /// A cover download with the size bound enforced during the transfer
+    /// (`CappedDownload`), read back only once it is known to fit.
+    private nonisolated static func cappedImageData(_ request: URLRequest, session: URLSession) async -> (Data, URLResponse)? {
+        guard let (temporary, response) = try? await CappedDownload.file(request, session: session,
+                                                                         limit: maximumImageBytes) else { return nil }
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        guard let data = try? Data(contentsOf: temporary) else { return nil }
+        return (data, response)
+    }
+
     /// Surface local pixels before waiting for a larger version. The returned
     /// image still prefers the requested resolution, including after reconnect.
     func image(for url: URL, onCachedImage: CachedImageHandler? = nil) async -> PlatformImage? {
@@ -127,7 +145,7 @@ actor ImageCache {
             let stale = resident?.image ?? exact ?? offline ?? preview
             var request = URLRequest(url: sourceURL)
             if stale != nil { request.cachePolicy = .reloadIgnoringLocalCacheData }
-            guard let (data, response) = try? await session.data(for: request),
+            guard let (data, response) = await Self.cappedImageData(request, session: session),
                   (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
                   let image = await Self.decoded(data, for: url) else { return stale }
             if generation == requestGeneration {
@@ -210,8 +228,9 @@ actor ImageCache {
 
     private func store(_ image: PlatformImage, url: URL, fetchedAt: Date, generation: UInt64) {
         guard self.generation == generation else { return }
-        memory.setObject(Entry(image, fetchedAt: fetchedAt), forKey: url.absoluteString as NSString,
-                         cost: Int(image.size.width * image.size.height * 4))
+        // Clamped: a huge decoded size must not trap the cost conversion.
+        let cost = Int(min(max(image.size.width * image.size.height * 4, 0), 1_073_741_824))
+        memory.setObject(Entry(image, fetchedAt: fetchedAt), forKey: url.absoluteString as NSString, cost: cost)
     }
 
     private func touch(_ url: URL) {
@@ -222,6 +241,7 @@ actor ImageCache {
     }
 
     private func write(_ data: Data, to url: URL) {
+        guard Int64(data.count) <= Self.maximumImageBytes else { return }
         do {
             let oldSize = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             try data.write(to: url, options: .atomic)
@@ -262,7 +282,12 @@ actor ImageCache {
     /// queue every other row's lookup, write and inflight bookkeeping behind it.
     @concurrent private nonisolated func diskImage(for key: String, requestedURL: URL) async -> PlatformImage? {
         if let known = diskKeys.withLock({ $0 }), !known.contains(key) { return nil }
-        guard let data = try? Data(contentsOf: directory.appendingPathComponent(key)) else { return nil }
+        let fileURL = directory.appendingPathComponent(key)
+        // Size first: an oversize file in the cache directory is not read
+        // whole into memory.
+        let size = Int64((try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        guard size > 0, size <= Self.maximumImageBytes,
+              let data = try? Data(contentsOf: fileURL) else { return nil }
         return Self.decode(data, for: requestedURL)
     }
 
@@ -280,15 +305,17 @@ actor ImageCache {
     }
 
     private static func thumbnailLimit(for url: URL) -> Int? {
-        if let limit = url.localImagePixelLimit { return limit }
+        if let limit = url.localImagePixelLimit { return min(limit, maximumPixelDimension) }
         // No size parameter used to mean "decode at full size" — an original
-        // cover could pin tens of MB. Cap the long edge at 1024 by default.
+        // cover could pin tens of MB. Cap the long edge at 1024 by default;
+        // a malformed parameter gets the same cap, a valid one is clamped
+        // to `maximumPixelDimension`.
         guard let value = URLComponents(url: url, resolvingAgainstBaseURL: false)?
             .queryItems?.first(where: { $0.name == "param" })?.value else { return 1024 }
         let dimensions = value.split(separator: "y", omittingEmptySubsequences: false)
         guard dimensions.count == 2, let width = Int(dimensions[0]), let height = Int(dimensions[1]),
-              width > 0, height > 0 else { return nil }
-        return max(width, height)
+              width > 0, height > 0 else { return 1024 }
+        return min(max(width, height), maximumPixelDimension)
     }
 
     /// A CDN size hint is not a decode limit: offline artwork and older cache
@@ -311,7 +338,7 @@ actor ImageCache {
         } else if let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
                   let width = properties[kCGImagePropertyPixelWidth] as? Int,
                   let height = properties[kCGImagePropertyPixelHeight] as? Int {
-            options[kCGImageSourceThumbnailMaxPixelSize] = max(width, height)
+            options[kCGImageSourceThumbnailMaxPixelSize] = min(max(width, height), maximumPixelDimension)
         } else {
             return PlatformImage(data: data)
         }

@@ -202,7 +202,8 @@ struct ArtistDetailView: View {
             if account.isLoggedIn(on: provider) && provider.supports(.similarArtists) {
                 if let result = try? await MusicLibrary.similarArtists(id: artistID) {
                     guard refreshGate.accepts(ticket), binding == MusicProviderContext.shared.authenticationKey else { return }
-                    similar = result
+                    var seen = Set<Int>()
+                    similar = result.filter { seen.insert($0.id).inserted }
                 }
             } else { similar = [] }
             success = refreshGate.accepts(ticket) && binding == MusicProviderContext.shared.authenticationKey
@@ -324,7 +325,8 @@ struct ArtistDetailView: View {
     /// still opens the full list.
     private func hotSongsRankedList(_ artist: ArtistSummary) -> some View {
         VStack(spacing: 1) {
-            ForEach(Array(hotSongs.prefix(5).enumerated()), id: \.element.id) { index, track in
+            // Keyed by position: the same song can appear twice in hotSongs.
+            ForEach(Array(hotSongs.prefix(5).enumerated()), id: \.offset) { index, track in
                 TrackRow(track: track, index: index + 1, style: .likedMusic,
                          highlightsTopRanks: true, showsLikeButton: false,
                          showsAlbumSubtitle: true) {
@@ -517,7 +519,11 @@ struct ArtistSectionView: View {
                     }
                     try Task.checkCancellation()
                     artistName = page.name
-                    songs += page.tracks
+                    // Pages can overlap (catalogue shifts, repeated entries):
+                    // append only IDs not already listed, but still advance
+                    // the offset by the raw page size.
+                    var seen = Set(songs.map(\.id))
+                    songs += page.tracks.filter { seen.insert($0.id).inserted }
                     offset += page.tracks.count
                     hasMore = page.hasMore && !page.tracks.isEmpty
                 } else {
@@ -530,14 +536,18 @@ struct ArtistSectionView: View {
             case .similar:
                 let result = try await MusicLibrary.similarArtists(id: artistID)
                 try Task.checkCancellation()
-                artists = result
+                var seen = Set<Int>()
+                artists = result.filter { seen.insert($0.id).inserted }
                 hasMore = false
             case .albums, .singles:
                 let result = try await MusicLibrary.artistAlbums(id: artistID, limit: 60, offset: offset)
                 try Task.checkCancellation()
-                let existing = Set(albums.map(\.id))
+                // `seen` grows with the page, so duplicates within one page
+                // are dropped as well as overlap with earlier pages.
+                var seen = Set(albums.map(\.id))
                 albums += result.hotAlbums.filter {
-                    !existing.contains($0.id) && (section == .albums ? !$0.isEPOrSingle : $0.isEPOrSingle)
+                    (section == .albums ? !$0.isEPOrSingle : $0.isEPOrSingle)
+                        && seen.insert($0.id).inserted
                 }
                 offset += result.hotAlbums.count
                 hasMore = !result.hotAlbums.isEmpty && (result.more ?? (result.hotAlbums.count == 60))

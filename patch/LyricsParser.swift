@@ -184,6 +184,42 @@ enum LyricsParser {
         return lines.indices.filter { !drop.contains($0) }.map { lines[$0] }.joined(separator: "\n")
     }
 
+    /// TTML timestamps come from a remote document: a non-finite or absurd
+    /// time (negative, or past a day) would poison sorting, the lyric
+    /// cursor's sleep interval and word durations. Drop lines whose own
+    /// time is invalid, drop invalid syllables, and clamp the rest into
+    /// 0...86400. If every line drops, `parse` falls back to LRC/YRC.
+    private static func sanitizedTTML(_ lines: [TimedLyricLine]) -> [TimedLyricLine] {
+        let limit: TimeInterval = 86_400
+        func isValid(_ time: TimeInterval) -> Bool { time.isFinite && time >= 0 && time <= limit }
+        func syllables(_ syllables: [LyricSyllable]) -> [LyricSyllable] {
+            syllables.compactMap { syllable in
+                guard isValid(syllable.startTime), syllable.endTime.isFinite,
+                      syllable.endTime >= syllable.startTime else { return nil }
+                return LyricSyllable(text: syllable.text, startTime: syllable.startTime,
+                                     endTime: min(syllable.endTime, limit))
+            }
+        }
+        func duration(_ duration: TimeInterval?) -> TimeInterval? {
+            guard let duration, duration.isFinite, duration >= 0 else { return nil }
+            return min(duration, limit)
+        }
+        return lines.compactMap { line in
+            guard isValid(line.time) else { return nil }
+            let background = line.backgroundVocal.flatMap { vocal -> LyricBackgroundVocal? in
+                guard isValid(vocal.time) else { return nil }
+                return LyricBackgroundVocal(time: vocal.time, duration: duration(vocal.duration),
+                    text: vocal.text, syllables: syllables(vocal.syllables),
+                    translation: vocal.translation, position: vocal.position)
+            }
+            return TimedLyricLine(id: line.id, time: line.time, duration: duration(line.duration),
+                timingKind: line.timingKind, text: line.text, syllables: syllables(line.syllables),
+                romanization: line.romanization,
+                romanizationSyllables: syllables(line.romanizationSyllables),
+                translation: line.translation, agent: line.agent, backgroundVocal: background)
+        }
+    }
+
     static func parse(_ response: LyricResponse, track: Track? = nil) -> ParsedLyrics {
         let lrc = removingCredits(fromLRC: response.lrc?.lyric ?? "")
         // Netease writes only credit lines as JSON inside YRC.
@@ -191,7 +227,7 @@ enum LyricsParser {
             .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("{") }.joined(separator: "\n")
         // AMLL TTML carries its own vocalists, background vocals and
         // annotations; the derived LRC/YRC would lose them.
-        let ttml = response.ttml?.lyric.map(TTMLLyricParser.parse) ?? []
+        let ttml = sanitizedTTML(response.ttml?.lyric.map(TTMLLyricParser.parse) ?? [])
         var native = !ttml.isEmpty ? ttml : TimedLyricParser.parse(
             yrc: yrc, lrc: lrc,
             translatedYRC: response.ytlrc?.lyric ?? "",

@@ -327,10 +327,25 @@ final class AutoMixPlaybackCoordinator {
             guard let self, let context = self.preparedContext, context.incoming.id == identifier else { return }
             let reason = PlaybackFailure.describe(error)
             PlaybackDiagnostics.note("automix preload \(identifier) failed: \(reason)")
-            self.onPreparationFailed?(reason)
+            // A failure after the hand-over began (either deck) ends the
+            // transition here: reset every engaged flag so the player is
+            // not blocked waiting for a completion that will never come.
+            let hadHandedOff = self.hasHandedOff
+            let transitionWasRunning = self.transitionHasBegun && !hadHandedOff
             self.preparedContext = nil
             self.transitionHasBegun = false
-            self.discard(context.source)
+            self.hasHandedOff = false
+            self.onPreparationFailed?(reason)
+            // Post-handoff the player owns the incoming resources; only
+            // discard a source it never adopted.
+            if !hadHandedOff {
+                self.discard(context.source)
+            }
+            // The player's transition status only ends on completion, so a
+            // hand-over that began and then failed must still close it out.
+            if transitionWasRunning {
+                self.onTransitionCompleted?(context)
+            }
             // `attempt` stays: the song plays normally when this one ends.
         }
     }

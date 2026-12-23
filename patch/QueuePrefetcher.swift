@@ -38,7 +38,9 @@ final class QueuePrefetcher {
     typealias Downloader = (URLRequest) async throws -> (URL, URLResponse)
     private let cache: AudioCache
     private let resolver: Resolver
-    private let download: Downloader
+    /// Nil in the app: the transfer runs through `CappedDownload` with the
+    /// cache limit as its bound. Tests may inject their own transfer.
+    private let download: Downloader?
     private let cacheLimitMB: () async -> Int
     private let isDownloaded: @MainActor (Int) -> Bool
     private let completion: (Track) async -> Void
@@ -80,7 +82,7 @@ final class QueuePrefetcher {
          cacheLimitMB: @escaping () async -> Int = { await SettingsManager.shared.effectiveAudioCacheSizeMB() },
          isDownloaded: @escaping @MainActor (Int) -> Bool = { DownloadManager.shared.isDownloaded(trackID: $0) },
          resolver: @escaping Resolver = QueuePrefetcher.resolveSongURL,
-         download: @escaping Downloader = { try await URLSession.shared.download(for: $0) },
+         download: Downloader? = nil,
          completion: @escaping (Track) async -> Void = QueuePrefetcher.keepPlaybackData) {
         self.cache = cache
         self.limits = limits
@@ -281,9 +283,18 @@ final class QueuePrefetcher {
         let temporary: URL
         let contentType: String?
         var decryptedExtension: String?
+        // The cache can never keep a file past its limit (`canCache`), so
+        // the transfer itself stops there — plus slack for an encrypted
+        // file's trailer, which decryption strips before that check.
+        // limitMB is settings-bounded; clamped again so the multiply is safe.
+        let cacheLimitBytes = Int64(min(max(limitMB, 0), 100_000)) * 1_000_000
+        let downloadLimit = cacheLimitBytes + 16 * 1024 * 1024
         if source.url.isFileURL {
             // A decrypted copy is already on disk; the cache keeps its own,
             // since the decrypted copies are pruned on their own schedule.
+            // One the cache could never hold is not copied at all.
+            let size = Int64((try? source.url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+            guard size > 0, size <= cacheLimitBytes else { return nil }
             temporary = fileManager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try fileManager.copyItem(at: source.url, to: temporary)
             contentType = nil
@@ -299,11 +310,26 @@ final class QueuePrefetcher {
                     urlRequest.setValue(value, forHTTPHeaderField: field)
                 }
             }
-            let (downloaded, response) = try await downloadWithFailover(urlRequest, ticket: ticket)
+            let downloaded: URL
+            let response: URLResponse
+            do {
+                (downloaded, response) = try await downloadWithFailover(urlRequest, limit: downloadLimit, ticket: ticket)
+            } catch is CappedDownload.TooLarge {
+                // Too large for the cache to keep: skip this song, as a
+                // known oversize does, rather than ending the window.
+                return nil
+            }
             let http = response as? HTTPURLResponse
             guard let http, (200..<300).contains(http.statusCode) else {
                 try? fileManager.removeItem(at: downloaded)
                 throw URLError(.badServerResponse)
+            }
+            // An injected transfer is not capped mid-flight; its file is
+            // still refused here, before decryption reads it whole.
+            let downloadedSize = Int64((try? downloaded.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+            guard downloadedSize <= downloadLimit else {
+                try? fileManager.removeItem(at: downloaded)
+                return nil
             }
             if let lock {
                 defer { try? fileManager.removeItem(at: downloaded) }
@@ -348,21 +374,28 @@ final class QueuePrefetcher {
         }
     }
 
-    private func downloadWithFailover(_ request: URLRequest, ticket: Int, canRetry: Bool = true) async throws -> (URL, URLResponse) {
+    private func downloadWithFailover(_ request: URLRequest, limit: Int64, ticket: Int, canRetry: Bool = true) async throws -> (URL, URLResponse) {
         do {
-            let result = try await download(request)
+            let result: (URL, URLResponse)
+            if let download {
+                result = try await download(request)
+            } else {
+                result = try await CappedDownload.file(request, session: .shared, limit: limit)
+            }
             if let url = result.1.url { NeteaseCDNHost.markReachable(url) }
             return result
         } catch {
             // The async download API does not expose the response on failure.
             // A timeout could be mid-body, so only report definite connection
             // failures here rather than poisoning a host that already answered.
-            guard isCurrent(ticket), (error as NSError).code != NSURLErrorTimedOut,
+            // An oversize body is not a connection failure: no failover.
+            guard !(error is CappedDownload.TooLarge),
+                  isCurrent(ticket), (error as NSError).code != NSURLErrorTimedOut,
                   let url = request.url,
                   let twin = NeteaseCDNHost.failover(from: url, after: error), canRetry else { throw error }
             var retry = request
             retry.url = twin
-            return try await downloadWithFailover(retry, ticket: ticket, canRetry: false)
+            return try await downloadWithFailover(retry, limit: limit, ticket: ticket, canRetry: false)
         }
     }
 

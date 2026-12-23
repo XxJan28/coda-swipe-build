@@ -846,16 +846,21 @@ struct CustomAudioSource: AudioSource {
             PlaybackDiagnostics.note("    probe \(url.host ?? "?") .\(url.pathExtension) type=\(type) head=\(AudioContainer.hex(header)): not audio")
             return .notAudio
         }
-        let total: Double?
+        let reported: Double?
         if http.statusCode == 206,
            let range = http.value(forHTTPHeaderField: "Content-Range"),
            let size = range.split(separator: "/").last.flatMap({ Double($0) }) {
-            total = size
+            reported = size
         } else if http.statusCode == 200, http.expectedContentLength > 0 {
-            total = Double(http.expectedContentLength)
+            reported = Double(http.expectedContentLength)
         } else {
-            total = nil
+            reported = nil
         }
+        // Content-Range is server-controlled text: "inf", 1e30 or a negative
+        // size must not reach the Int64/Int conversions downstream. Sizes
+        // past the app's single-file bound (OfflineAudio's 2 GB) read as
+        // unknown, like a server that never said.
+        let total = reported.flatMap { $0.isFinite && $0 > 0 && $0 <= 2_000_000_000 ? $0 : nil }
         return .file(Probe(header: header, byteCount: total))
     }
 

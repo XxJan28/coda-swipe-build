@@ -246,7 +246,7 @@ final class PluginManager: ObservableObject {
     func runtime(forSource sourceID: String) -> PluginRuntime? {
         guard state(of: sourceID) != .disabled,
               let plugin = owner(ofSource: sourceID),
-              let runtime = runtimes[plugin.id],
+              let runtime = runtimes[plugin.id], !runtime.dead,
               runtime.sourceRegistrations[sourceID] != nil else { return nil }
         return runtime
     }
@@ -330,6 +330,16 @@ final class PluginManager: ObservableObject {
         }
         runtime.onLog = { [weak self] level, message in
             Task { @MainActor in self?.record(id, level, message) }
+        }
+        // A stuck script is unregistered at once, not left serving calls
+        // that can only time out; the user restarts it from the plugin page.
+        runtime.onDeath = { [weak self, weak runtime] in
+            Task { @MainActor in
+                guard let self, let runtime, self.runtimes[id] === runtime else { return }
+                self.record(id, "error", String(localized: "插件脚本无响应，已停止"))
+                self.stop(id)
+                self.statuses[id] = .failed(String(localized: "插件脚本无响应，已停止"))
+            }
         }
         runtimes[id] = runtime
         statuses[id] = .starting
@@ -508,6 +518,7 @@ final class PluginManager: ObservableObject {
 
     /// Unpacks and checks a `.codaplugin` without installing it.
     nonisolated func stage(_ data: Data, origin: InstalledPlugin.Origin, expectedSHA256: String? = nil) async throws -> StagedPlugin {
+        guard data.count <= PluginArchive.sizeLimit else { throw PluginArchive.Failure.tooLarge }
         if let expectedSHA256, !expectedSHA256.isEmpty {
             guard Data(SHA256.hash(data: data)).hexString == expectedSHA256.lowercased() else { throw InstallError.digestMismatch }
         }
@@ -523,11 +534,22 @@ final class PluginManager: ObservableObject {
     }
 
     nonisolated func stage(directory: URL, origin: InstalledPlugin.Origin) async throws -> StagedPlugin {
-        let manifestData = try Data(contentsOf: directory.appendingPathComponent("plugin.json"))
+        guard let manifestURL = PluginManifest.containedURL("plugin.json", in: directory) else {
+            throw InstallError.missingMain
+        }
+        let manifestData = try Data(contentsOf: manifestURL)
         let manifest = try JSONDecoder().decode(PluginManifest.self, from: manifestData)
         try manifest.validate()
-        guard FileManager.default.fileExists(atPath: directory.appendingPathComponent(manifest.main).path) else {
+        guard let mainURL = PluginManifest.containedURL(manifest.main, in: directory),
+              FileManager.default.fileExists(atPath: mainURL.path) else {
             throw InstallError.missingMain
+        }
+        // Referenced folders must resolve inside the package as well
+        // (a symlinked `locales` must not read outside it).
+        for path in [manifest.locales, manifest.assets].compactMap({ $0 }) {
+            guard PluginManifest.containedURL(path, in: directory) != nil else {
+                throw PluginManifest.Problem.invalidPath(path)
+            }
         }
         let digest = try PluginArchive.digest(of: directory)
         let signature = PluginArchive.signature(in: directory).flatMap { $0.verifies(digest: digest) ? $0 : nil }
@@ -601,17 +623,75 @@ final class PluginManager: ObservableObject {
         return try await stage(data, origin: origin, expectedSHA256: expectedSHA256)
     }
 
+    /// Downloads a package (or an index) under the package size cap: the
+    /// transfer is cancelled as soon as it passes the limit, redirects stay
+    /// on https, and the body lands in a file rather than memory.
     private nonisolated static func download(_ url: URL) async throws -> Data {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 30
-        let session = URLSession(configuration: configuration)
+        configuration.urlCache = nil
+        let collector = DownloadCollector(limit: PluginArchive.sizeLimit)
+        let session = URLSession(configuration: configuration, delegate: collector, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
-        let (data, response) = try await session.data(from: url)
+        let (file, response) = try await collector.run { session.downloadTask(with: url).resume() }
+        defer { try? FileManager.default.removeItem(at: file) }
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw InstallError.download("HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)")
         }
-        guard data.count <= PluginArchive.sizeLimit else { throw PluginArchive.Failure.tooLarge }
-        return data
+        let size = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        guard size <= PluginArchive.sizeLimit else { throw PluginArchive.Failure.tooLarge }
+        return try Data(contentsOf: file)
+    }
+
+    private final class DownloadCollector: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+        let limit: Int
+        private var continuation: CheckedContinuation<(URL, URLResponse), Error>?
+        private let lock = NSLock()
+
+        init(limit: Int) { self.limit = limit }
+
+        func run(_ start: () -> Void) async throws -> (URL, URLResponse) {
+            try await withCheckedThrowingContinuation { continuation in
+                lock.withLock { self.continuation = continuation }
+                start()
+            }
+        }
+
+        private func finish(_ result: Result<(URL, URLResponse), Error>) {
+            lock.withLock { () -> CheckedContinuation<(URL, URLResponse), Error>? in
+                let continuation = self.continuation
+                self.continuation = nil
+                return continuation
+            }?.resume(with: result)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(request.url?.scheme?.lowercased() == "https" ? request : nil)
+        }
+
+        func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
+                        totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+            if totalBytesWritten > Int64(limit) || totalBytesExpectedToWrite > Int64(limit) {
+                downloadTask.cancel()
+                finish(.failure(PluginArchive.Failure.tooLarge))
+            }
+        }
+
+        func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+            // The file is deleted when this returns; move it aside first.
+            let kept = FileManager.default.temporaryDirectory.appendingPathComponent("coda-plugin-\(UUID().uuidString)")
+            do {
+                try FileManager.default.moveItem(at: location, to: kept)
+                finish(.success((kept, downloadTask.response ?? URLResponse())))
+            } catch {
+                finish(.failure(error))
+            }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            if let error { finish(.failure(error)) }
+        }
     }
 
     /// `synced`: another device uninstalled it, so this one has nothing to tell.
