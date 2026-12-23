@@ -263,56 +263,68 @@ struct FMView: View {
     }
 }
 
-/// The 私人漫游 mode picker, Apple Music style: the three primary modes as
-/// one rounded grouped list, then the scene modes as two-column gradient
-/// cards. Picking a mode jumps straight to that mode's first song (see
-/// `PlayerService.setFMMode`) and closes the sheet. Content is constrained
-/// to the sheet width (20pt margins, vertical scrolling only) — no
-/// full-bleed backdrop layer may widen it past the screen edges.
+/// The 私人漫游 mode picker, NetEase style: deep purple sheet, the three
+/// primary modes as large centered cards, then the scene modes as a
+/// four-column icon grid inside one rounded card (icon over label, the
+/// selected cell on a gray rounded block). Picking a mode jumps straight
+/// to that mode's first song (see `PlayerService.setFMMode`) and closes
+/// the sheet. Content is constrained to the sheet width (16pt margins,
+/// vertical scrolling only).
 struct PersonalFMModePicker: View {
     @EnvironmentObject private var player: PlayerService
     @Environment(\.dismiss) private var dismiss
 
+    /// NetEase's deep purple sheet and its lighter card fill.
+    private static let sheetColor = Color(red: 0.16, green: 0.12, blue: 0.25)
+    private static let cardColor = Color(red: 0.24, green: 0.19, blue: 0.35)
+    private static let selectedColor = Color.white.opacity(0.22)
+
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 28) {
-                    primaryGroup
+                VStack(alignment: .leading, spacing: 16) {
+                    ForEach(PersonalFMMode.primary) { mode in
+                        primaryCard(mode)
+                    }
                     sceneSection
                     // Coda cannot tell whether the plugin honors modes; say
                     // so instead of pretending the switch always takes effect.
                     Text("需支持模式的网易云插件，旧插件将按默认模式播放")
                         .font(Theme.Typography.caption)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.white.opacity(0.45))
                         .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.top, 4)
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 20)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 16)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .background(Platform.windowBackgroundColor)
-            .navigationTitle("漫游模式")
+            .background(Self.sheetColor)
+            .navigationTitle("私人漫游")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
+                ToolbarItem(placement: .cancellationAction) {
                     Button {
                         dismiss()
                     } label: {
-                        Text("完成")
-                            .font(Theme.Typography.body.weight(.semibold))
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.8))
+                            .frame(width: 36, height: 36)
+                            .contentShape(Rectangle())
                     }
-                    .tint(Theme.accent)
+                    .accessibilityLabel("关闭")
                 }
             }
         }
         .preferredColorScheme(.dark)
         #if os(iOS)
         .presentationDetents([.large])
-        .presentationDragIndicator(.visible)
+        .presentationDragIndicator(.hidden)
         #endif
-        .modifier(ModePickerSheetBackground())
+        .modifier(ModePickerSheetBackground(color: Self.sheetColor))
     }
 
     private func pick(_ mode: PersonalFMMode) {
@@ -320,55 +332,29 @@ struct PersonalFMModePicker: View {
         dismiss()
     }
 
-    /// The three primary modes in one rounded group with hairline dividers;
-    /// the selected row carries a red checkmark.
-    private var primaryGroup: some View {
-        VStack(spacing: 0) {
-            ForEach(Array(PersonalFMMode.primary.enumerated()), id: \.element.id) { index, mode in
-                if index > 0 {
-                    Divider()
-                        .overlay(Color.white.opacity(0.12))
-                        .padding(.leading, 68)
-                }
-                primaryRow(mode)
-            }
-        }
-        .background(Color.white.opacity(0.08),
-                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    private func primaryRow(_ mode: PersonalFMMode) -> some View {
+    /// One primary mode as a large card: centered bold title over a gray
+    /// subtitle, no icon. The selected card is a shade lighter.
+    private func primaryCard(_ mode: PersonalFMMode) -> some View {
         let selected = player.fmMode == mode
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         return Button {
             pick(mode)
         } label: {
-            HStack(spacing: Theme.Spacing.component) {
-                Image(systemName: mode.systemImage)
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(mode.tintColor)
-                    .frame(width: 36, height: 36)
-                VStack(alignment: .leading, spacing: Theme.Spacing.micro) {
-                    Text(mode.name)
-                        .font(Theme.Typography.cardTitle)
-                        .foregroundStyle(.white)
-                    if let subtitle = mode.subtitle {
-                        Text(subtitle)
-                            .font(Theme.Typography.secondary)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 0)
-                if selected {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(Theme.accent)
+            VStack(spacing: 6) {
+                Text(mode.name)
+                    .font(.system(size: 20, weight: .bold))
+                    .foregroundStyle(.white)
+                if let subtitle = mode.subtitle {
+                    Text(subtitle)
+                        .font(.system(size: 14))
+                        .foregroundStyle(.white.opacity(0.55))
+                        .lineLimit(1)
                 }
             }
-            .padding(.horizontal, Theme.Spacing.component)
-            .padding(.vertical, 14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 22)
+            .background(selected ? Self.selectedColor : Self.cardColor, in: shape)
+            .contentShape(shape)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(mode.subtitle.map { "\(mode.name)，\($0)" } ?? mode.name)
@@ -376,63 +362,51 @@ struct PersonalFMModePicker: View {
     }
 
     private var sceneSection: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.component) {
+        VStack(alignment: .leading, spacing: 12) {
             Text("场景模式")
-                .font(Theme.Typography.sectionTitle.weight(.semibold))
-                .foregroundStyle(.white)
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(.white.opacity(0.75))
                 .accessibilityAddTraits(.isHeader)
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12),
-                                GridItem(.flexible(), spacing: 12)],
-                      spacing: 12) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4),
+                                     count: 4),
+                      spacing: 8) {
                 ForEach(PersonalFMMode.scenes) { mode in
-                    sceneCard(mode)
+                    sceneCell(mode)
                 }
             }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 16)
+            .background(Self.cardColor,
+                        in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
+        .padding(.top, 8)
     }
 
-    /// Gradient card in the mode's own color (bright top, dark bottom so
-    /// the white name stays readable), solid symbol top-right, name
-    /// bottom-left.
-    private func sceneCard(_ mode: PersonalFMMode) -> some View {
+    /// One scene: solid symbol over its name; the selected cell sits on a
+    /// gray rounded block with brighter icon and label, as in NetEase.
+    private func sceneCell(_ mode: PersonalFMMode) -> some View {
         let selected = player.fmMode == mode
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         return Button {
             pick(mode)
         } label: {
-            ZStack(alignment: .bottomLeading) {
-                shape.fill(LinearGradient(
-                    colors: [mode.tintColor, mode.tintDarkColor],
-                    startPoint: .topLeading, endPoint: .bottomTrailing))
+            VStack(spacing: 8) {
                 Image(systemName: mode.systemImage)
-                    .font(.system(size: 44, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.85))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                    .padding(10)
+                    .font(.system(size: 28, weight: .medium))
+                    .foregroundStyle(.white.opacity(selected ? 1 : 0.75))
+                    .frame(height: 34)
                 Text(mode.name)
-                    .font(.headline.weight(.bold))
-                    .foregroundStyle(.white)
-                    .lineLimit(2)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.white.opacity(selected ? 1 : 0.6))
+                    .lineLimit(1)
                     .minimumScaleFactor(0.8)
-                    .padding(12)
-                if selected {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 20))
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        .padding(10)
-                }
             }
             .frame(maxWidth: .infinity)
-            .frame(minHeight: 100)
-            .overlay {
-                if selected {
-                    shape.strokeBorder(.white, lineWidth: 2)
-                }
-            }
+            .padding(.vertical, 14)
+            .background(selected ? Self.selectedColor : Color.clear, in: shape)
             .contentShape(shape)
         }
-        .buttonStyle(.pressable)
+        .buttonStyle(.plain)
         .accessibilityLabel(mode.name)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -441,31 +415,19 @@ struct PersonalFMModePicker: View {
 /// Solid dark system background for the picker sheet (no artwork wash
 /// bleeding through), as the presentation background where available.
 private struct ModePickerSheetBackground: ViewModifier {
+    let color: Color
+
     @ViewBuilder
     func body(content: Content) -> some View {
         #if os(iOS)
         if #available(iOS 16.4, *) {
-            content.presentationBackground(Platform.windowBackgroundColor)
+            content.presentationBackground(color)
         } else {
-            content.background(Platform.windowBackgroundColor)
+            content.background(color)
         }
         #else
-        content.background(Platform.windowBackgroundColor)
+        content.background(color)
         #endif
     }
 }
 
-private extension PersonalFMMode {
-    var tintColor: Color {
-        Color(red: Double(tint >> 16 & 0xFF) / 255,
-              green: Double(tint >> 8 & 0xFF) / 255,
-              blue: Double(tint & 0xFF) / 255)
-    }
-
-    /// The same hue darkened toward black, for the card gradient's foot.
-    var tintDarkColor: Color {
-        Color(red: Double(tint >> 16 & 0xFF) / 255 * 0.38,
-              green: Double(tint >> 8 & 0xFF) / 255 * 0.38,
-              blue: Double(tint & 0xFF) / 255 * 0.38)
-    }
-}

@@ -48,22 +48,22 @@ struct PersonalFMMode: Identifiable, Hashable {
 
     /// The scene modes shown as a grid under 「场景模式」.
     static let scenes: [PersonalFMMode] = [
-        scene("sad", "伤感", "heart.slash.fill", 0x3A5FC0),
+        scene("sad", "伤感", "figure.fall", 0x3A5FC0),
         scene("sport", "运动", "figure.run", 0xFF3B1F),
         scene("sleep", "助眠", "moon.zzz.fill", 0x3B3FD8),
-        scene("relax", "放松", "leaf.fill", 0x18A83A),
-        scene("happy", "欢快", "sun.max.fill", 0xFF8A00),
-        scene("lyrical", "抒情", "music.note", 0xC8662B),
-        scene("healing", "治愈", "bandage.fill", 0x00B596),
-        scene("focus", "专注", "scope", 0x12799C),
+        scene("relax", "放松", "figure.mind.and.body", 0x18A83A),
+        scene("happy", "欢快", "figure.jumprope", 0xFF8A00),
+        scene("lyrical", "抒情", "music.quarternote.3", 0xC8662B),
+        scene("healing", "治愈", "figure.2.arms.open", 0x00B596),
+        scene("focus", "专注", "book.fill", 0x12799C),
         scene("love", "情歌", "heart.fill", 0xFF3F7F),
-        scene("rnb", "R&B", "waveform", 0xC81F9E),
-        scene("rain", "下雨天", "cloud.rain.fill", 0x2B6BFF),
+        scene("rnb", "R&B", "music.mic", 0xC81F9E),
+        scene("rain", "下雨天", "umbrella.fill", 0x2B6BFF),
         scene("game", "打游戏", "gamecontroller.fill", 0x8A2BFF),
-        scene("rap", "说唱", "music.mic", 0xD6283A),
-        scene("kpop", "K-Pop", "star.fill", 0xFF6F61),
-        scene("original", "宝藏原创", "diamond.fill", 0xB8860B),
-        scene("electronic", "电音", "bolt.fill", 0x6A35D0),
+        scene("rap", "说唱", "tv.fill", 0xD6283A),
+        scene("kpop", "K-Pop", "character.textbox", 0xFF6F61),
+        scene("original", "宝藏原创", "opticaldisc.fill", 0xB8860B),
+        scene("electronic", "电音", "chart.bar.fill", 0x6A35D0),
     ]
 
     static let all: [PersonalFMMode] = primary + scenes
