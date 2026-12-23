@@ -384,6 +384,7 @@ struct DetailArtworkBackground: ViewModifier {
             }
     }
 
+    @ViewBuilder
     private func artworkLayer(_ palette: DetailArtworkAssets, size: CGSize) -> some View {
         // Richness (artist page): the blurred artwork shows through more and
         // the neutral wash fades (to its floor), so the list area stays the
@@ -391,27 +392,26 @@ struct DetailArtworkBackground: ViewModifier {
         // to white/gray. The wash direction follows the resolved foreground
         // scheme — black wash under white text, white wash under black —
         // which at saturation 1 is the provider's verdict as before.
-        if immersiveDark {
-            // Solid color only: any blurred layer or wash over it would
-            // differ from the hero gradient's end color and show a seam.
-            return ZStack { immersivePageColor }
-                .frame(width: size.width, height: size.height)
-                .clipped()
-        }
         let washIsBlack = resolvedForegroundScheme(for: palette) == .dark
-        return ZStack {
-            palette.saturatedBackground(saturation)
-            if let image = palette.blurredImage {
-                Image(decorative: image, scale: 1)
-                    .resizable().scaledToFill()
-                    .frame(width: size.width, height: size.height)
-                    .opacity(blurredOpacity)
-                    .saturation(saturation)
+        ZStack {
+            if immersiveDark {
+                // Solid color only: any blurred layer or wash over it would
+                // differ from the hero gradient's end color and show a seam.
+                immersivePageColor
+            } else {
+                palette.saturatedBackground(saturation)
+                if let image = palette.blurredImage {
+                    Image(decorative: image, scale: 1)
+                        .resizable().scaledToFill()
+                        .frame(width: size.width, height: size.height)
+                        .opacity(blurredOpacity)
+                        .saturation(saturation)
+                }
+                LinearGradient(colors: washIsBlack
+                    ? [.black.opacity(0.08 * wash), .black.opacity(0.24 * wash), .black.opacity(0.40 * wash)]
+                    : [.white.opacity(0.06 * wash), .white.opacity(0.16 * wash), .white.opacity(0.30 * wash)],
+                    startPoint: .top, endPoint: .bottom)
             }
-            LinearGradient(colors: washIsBlack
-                ? [.black.opacity(0.08 * wash), .black.opacity(0.24 * wash), .black.opacity(0.40 * wash)]
-                : [.white.opacity(0.06 * wash), .white.opacity(0.16 * wash), .white.opacity(0.30 * wash)],
-                startPoint: .top, endPoint: .bottom)
         }
         .frame(width: size.width, height: size.height)
         .clipped()
