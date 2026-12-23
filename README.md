@@ -1,7 +1,50 @@
-# Coda swipe build
+# Ruby（Coda 改版）
 
-Personal build helper: checks out Wow-CaiCai/Coda, applies a mini-player
-Apple Music-style swipe-to-switch-track patch (patch/GlassTabBar.swift), and builds an
-unsigned IPA with GitHub Actions. Not affiliated with upstream.
+基于 [Wow-CaiCai/Coda](https://github.com/Wow-CaiCai/Coda) 的个人改版，App 显示名 **Ruby**。个人自用，非官方，与上游作者无关。
 
-Build 2: Apple Music-style paging preview. Retrigger 2026-12-22 23:17 CST.
+## 优化内容
+
+### 小播放条
+- Apple Music 式左右滑动切歌：拖动跟随动画、封面原地渐变、歌名/歌手滑动渐变
+- 只保留播放/暂停 + 下一首两个按钮，横向分页切歌
+- 动画落定后才切歌，连滑不跳歌
+
+### 播放速度
+- 蜂窝网络预取下一首，音质先到先播
+- 音源优化 10 项：竞速总时限、预取地址共享、源熔断、跨平台匹配去重、歌词预取并行、并行预解析下 3 首等
+
+### 私人漫游
+- 默认 / 熟悉 / 探索 + 16 个场景模式（伤感、运动、助眠、放松、欢快、抒情、治愈、专注、情歌、R&B、下雨天、打游戏、说唱、K-Pop、宝藏原创、电音）
+- 切换模式直接换歌
+- 入口在播放页「…」菜单，模式选择页液态玻璃
+- 自有插件源，网易云音乐插件改版 `1.1.2-ruby`（支持模式参数透传与失败退化日志）
+
+### 歌手页
+- Apple Music 沉浸式：全幅大图头部、大号歌手名叠图、背景主题色浓郁、整页一体
+- 去掉「…」菜单和最新发行卡
+
+### 歌词
+- 系统级逐字动效：真逐字歌词保留辉光，行级歌词本地按字种权重拆逐字时间轴
+
+### 性能
+- CPU/发热、主线程卡顿、内存、快速切歌、错误处理五项优化
+
+### 全 App 检查修复
+- 高严重度问题修复：插件隔离（路径穿越 / 隐藏文件 digest / webSession hosts 约束）、数值转换钳制、下载与解压上限、JS 死循环看门狗、AutoMix 过渡失败处理、歌词非有限时间、重复歌曲 ID 身份、热区与 VoiceOver
+
+## 构建
+
+- 构建走 Codemagic，配置见 `codemagic.yaml`：clone 官方源码，覆盖 `patch/` 下的改动文件，未签名构建出 IPA
+- bundle id 不变，覆盖安装保留数据
+
+## 插件源
+
+```
+https://cdn.jsdelivr.net/gh/XxJan28/coda-swipe-build@main/plugin/index.json
+```
+
+在 App 设置 → 插件 → 添加源，安装「网易云音乐 1.1.2-ruby」。
+
+---
+
+个人改版，仅供自用，非官方发布。
