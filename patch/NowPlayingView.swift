@@ -1594,6 +1594,7 @@ struct NowPlayingTrackMoreMenu: View {
     var onOpenDestination: ((Destination) -> Void)? = nil
     @EnvironmentObject private var account: AccountStore
     @ObservedObject private var mode = AggregateMode.shared
+    @State private var showFMModePicker = false
 
     #if os(macOS)
     @EnvironmentObject private var settings: SettingsManager
@@ -1602,6 +1603,9 @@ struct NowPlayingTrackMoreMenu: View {
 
     var body: some View {
         menu
+            .sheet(isPresented: $showFMModePicker) {
+                PersonalFMModePicker()
+            }
     }
 
     @ViewBuilder
@@ -1746,38 +1750,16 @@ struct NowPlayingTrackMoreMenu: View {
 
     /// 私人漫游模式入口 lives in the 「…」 menu while roaming (the home FM
     /// card starts playback directly, so the FM page picker alone is not
-    /// reachable). Selecting a mode switches straight to its first song.
+    /// reachable). It opens the glass mode picker sheet; picking a mode
+    /// switches straight to its first song.
     @ViewBuilder
     private var fmModeMenu: some View {
         if player.isFMMode {
-            Menu {
-                ForEach(PersonalFMMode.primary) { mode in
-                    fmModeButton(mode)
-                }
-                Menu {
-                    ForEach(PersonalFMMode.scenes) { mode in
-                        fmModeButton(mode)
-                    }
-                } label: {
-                    Label("场景模式", systemImage: "square.grid.2x2")
-                }
-            } label: {
+            Button { showFMModePicker = true } label: {
                 Label("私人漫游模式 · \(player.fmMode.name)",
                       systemImage: player.fmMode.systemImage)
             }
             Divider()
-        }
-    }
-
-    private func fmModeButton(_ mode: PersonalFMMode) -> some View {
-        Button {
-            player.setFMMode(mode)
-            #if os(macOS)
-            showsMorePopover = false
-            #endif
-        } label: {
-            Label(mode.name,
-                  systemImage: player.fmMode == mode ? "checkmark" : mode.systemImage)
         }
     }
 

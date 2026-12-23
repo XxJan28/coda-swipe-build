@@ -337,7 +337,8 @@ struct PersonalFMModePicker: View {
                 }
             }
             .padding(Theme.Spacing.component)
-            .background(selected ? Theme.accent.opacity(0.1) : Color.primary.opacity(0.05), in: shape)
+            .background(selected ? Theme.accent.opacity(0.12) : Color.clear, in: shape)
+            .compatGlass(interactive: true, in: shape)
             .overlay {
                 if selected {
                     shape.strokeBorder(Theme.accent.opacity(0.55), lineWidth: 1.5)
@@ -371,7 +372,8 @@ struct PersonalFMModePicker: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, Theme.Spacing.control)
-            .background(selected ? Theme.accent.opacity(0.1) : Color.primary.opacity(0.05), in: shape)
+            .background(selected ? Theme.accent.opacity(0.12) : Color.clear, in: shape)
+            .compatGlass(interactive: true, in: shape)
             .overlay {
                 if selected {
                     shape.strokeBorder(Theme.accent.opacity(0.55), lineWidth: 1.5)
