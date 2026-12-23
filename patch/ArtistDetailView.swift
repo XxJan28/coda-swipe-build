@@ -721,15 +721,26 @@ private struct ArtistImmersiveHero<Actions: View>: View {
 
     var body: some View {
         GeometryReader { geometry in
-            // Pulling down moves the hero's top below y=0; grow the photo
-            // by that amount (anchored at its bottom) so no page color
-            // shows above it.
-            let pull = max(0, geometry.frame(in: .global).minY)
+            // Overscroll only: pulling down moves the hero's top below
+            // y=0 (minY > 0); scrolling up makes minY negative and must
+            // not stretch anything. Grow the photo by the pull amount so
+            // no page color shows above it. The stack is then framed to
+            // the hero's own size with bottom alignment, which anchors
+            // the photo's bottom (its top extends above the hero) and —
+            // crucially — keeps the name/actions at the hero's bottom
+            // edge. Without that frame the stack grows with the photo
+            // and pushes the name down a second time on top of the
+            // content's own overscroll movement, off the screen.
+            let pull = min(max(0, geometry.frame(in: .global).minY),
+                           geometry.size.height)
             ZStack(alignment: .bottom) {
-                photo(width: geometry.size.width, height: geometry.size.height + pull)
-                    .offset(y: -pull)
+                photo(width: geometry.size.width,
+                      height: geometry.size.height + pull,
+                      baseHeight: geometry.size.height)
                 // Top scrim so the status bar and back button read on a
-                // bright photo.
+                // bright photo. It sits at the stack's top (above the
+                // hero by `pull`), so extend it by `pull` to still cover
+                // the top 120pt of the hero itself.
                 VStack(spacing: 0) {
                     LinearGradient(stops: [
                         .init(color: .black.opacity(0.38), location: 0),
@@ -739,7 +750,6 @@ private struct ArtistImmersiveHero<Actions: View>: View {
                     .frame(height: 120 + pull)
                     Spacer(minLength: 0)
                 }
-                .offset(y: -pull)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
 
@@ -759,6 +769,9 @@ private struct ArtistImmersiveHero<Actions: View>: View {
                 .padding(.horizontal, Theme.Spacing.phonePage)
                 .padding(.bottom, 28)
             }
+            .frame(width: geometry.size.width,
+                   height: geometry.size.height,
+                   alignment: .bottom)
         }
         .frame(height: heroHeight)
         .frame(maxWidth: .infinity)
@@ -766,18 +779,37 @@ private struct ArtistImmersiveHero<Actions: View>: View {
         .accessibilityIdentifier("artistImmersiveHero")
     }
 
+    /// `height` includes any overscroll pull; `baseHeight` is the hero's
+    /// resting height. The foreground photo is aspect-fit inside the
+    /// resting height so the whole image shows uncropped and does not
+    /// resize while pulling; the gaps around it are filled by a blurred,
+    /// enlarged copy of the same photo that does stretch with the pull.
     @ViewBuilder
-    private func photo(width: CGFloat, height: CGFloat) -> some View {
+    private func photo(width: CGFloat, height: CGFloat, baseHeight: CGFloat) -> some View {
         let url = artist.picUrl?.resizedImageURL(1536)
-        ZStack {
-            // Top-aligned fill so a tall portrait photo crops at the
-            // bottom (into the fade), never through the head.
-            CachedAsyncImage(url: url, animated: false) {
-                LinearGradient(colors: [Theme.accentDeep, Theme.accent],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
+        ZStack(alignment: .top) {
+            if reduceTransparency {
+                pageColor
+                    .frame(width: width, height: height)
+            } else {
+                // Blurred fill behind the fitted foreground, scaled up a
+                // little so the blur's transparent edge stays off-screen.
+                CachedAsyncImage(url: url, animated: false) {
+                    LinearGradient(colors: [Theme.accentDeep, Theme.accent],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                }
+                .frame(width: width, height: height, alignment: .top)
+                .clipped()
+                .blur(radius: 36)
+                .saturation(1.25)
+                .scaleEffect(1.15)
             }
-            .frame(width: width, height: height, alignment: .top)
-            .clipped()
+            // Foreground: original aspect ratio, fully visible, anchored
+            // to the top so it starts under the status bar.
+            CachedAsyncImage(url: url, animated: false, contentMode: .fit) {
+                Color.clear
+            }
+            .frame(width: width, height: baseHeight, alignment: .top)
             if !reduceTransparency {
                 // Progressive blur over the bottom ~40%: a blurred copy of
                 // the same photo, masked in from mid-height down.
@@ -802,6 +834,7 @@ private struct ArtistImmersiveHero<Actions: View>: View {
                 .init(color: pageColor.opacity(0.78), location: 0.82),
                 .init(color: pageColor, location: 1),
             ], startPoint: .top, endPoint: .bottom)
+            .frame(width: width, height: height)
         }
         .frame(width: width, height: height)
         .clipped()

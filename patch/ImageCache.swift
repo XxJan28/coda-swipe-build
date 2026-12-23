@@ -464,14 +464,16 @@ struct CachedImageState {
 struct CachedAsyncImage<Placeholder: View>: View {
     let url: URL?
     var animated: Bool = true
+    var contentMode: ContentMode = .fill
     @ViewBuilder var placeholder: () -> Placeholder
 
     @State private var imageState: CachedImageState
 
-    init(url: URL?, animated: Bool = true,
+    init(url: URL?, animated: Bool = true, contentMode: ContentMode = .fill,
          @ViewBuilder placeholder: @escaping () -> Placeholder) {
         self.url = url
         self.animated = animated
+        self.contentMode = contentMode
         self.placeholder = placeholder
         // Seed from the in-memory cache so a re-created view (e.g. the iOS 26
         // tab-bar accessory rebuilt on a tab switch, #46) shows already-decoded
@@ -493,7 +495,7 @@ struct CachedAsyncImage<Placeholder: View>: View {
             if let image {
                 Image(platformImage: image)
                     .resizable()
-                    .aspectRatio(contentMode: .fill)
+                    .aspectRatio(contentMode: contentMode)
                     .transition(animated ? .opacity.animation(.easeIn(duration: 0.22)) : .identity)
             }
         }
