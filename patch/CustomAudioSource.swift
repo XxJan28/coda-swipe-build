@@ -154,8 +154,8 @@ struct CustomAudioSource: AudioSource {
     /// platform that offers the tier is asked for it at once. The first
     /// stream serving the expected tier wins; failing that, the best of the
     /// round, and the next round goes on only while a lower tier could still
-    /// beat what was found. Playback asks a whole round at once; prefetch and
-    /// background work start its entries a few at a time
+    /// beat what was found. Entries start a few at a time, playback's a
+    /// little faster than prefetch's and background work's
     /// (`CustomSourcePriority.staging`).
     ///
     /// - Parameter outer: the deadline of the race this one runs inside;
@@ -169,7 +169,13 @@ struct CustomAudioSource: AudioSource {
         await Self.prepare(states, goal: goal, store: store)
         try Task.checkCancellation()
         let priority = CustomSourcePriority.current
-        let staging = priority == .user ? (initial: Int.max, hedge: TimeInterval?.none) : priority.staging
+        // Playback starts the likeliest few entries and hedges the rest in:
+        // every entry asked spends script quota even when cancelled, and
+        // the ranking (known address, last chosen, own platform, success
+        // rate) already puts the probable winner first. Prefetch and
+        // background keep their slower staging.
+        let staging: (initial: Int, hedge: TimeInterval?) =
+            priority == .user ? (initial: 4, hedge: 0.3) : priority.staging
         let deadline = QualityRace.Deadline(after: goal.spatial ? min(window, QualityRace.spatialWindow) : window,
                                             within: outer)
         let rounds = Set(states.filter { !$0.done }.flatMap { $0.tokens.map(Self.round(of:)) }).sorted(by: >)
@@ -198,7 +204,15 @@ struct CustomAudioSource: AudioSource {
                    DownloadSourceSearch.rank(served) >= min(DownloadSourceSearch.rank(.higher),
                                                             DownloadSourceSearch.rank(goal.wanted)) { break }
             }
-            guard let found = best else { continue }
+            guard let found = best else {
+                // Nothing found yet, but the rounds do not walk on forever:
+                // past the deadline plus a grace for the entries already
+                // running, the song is given up on. Playback's grace fits
+                // inside the outer race's hard cap; prefetch gets longer.
+                let grace: TimeInterval = priority == .user ? 4 : 12
+                if ContinuousClock.now >= deadline.instant + .seconds(grace) { break }
+                continue
+            }
             // Past the window what was found plays, and a lower round cannot
             // beat a tier at or above its own.
             if goal.meets(found.stream.quality) || ContinuousClock.now >= deadline.instant { break }
@@ -358,7 +372,25 @@ struct CustomAudioSource: AudioSource {
             let start = clock.now
             do {
                 let address = try await runtime.musicURL(platform: pin.platform, quality: pin.token, musicInfo: info)
-                var found = try await checked(address, durationMS: durationMS, token: pin.token)
+                // A source already trusted for this song — the pin it last
+                // played from, or one that nearly always answers — skips
+                // the probe's round trip and plays at the tier asked for.
+                // The probe still runs behind playback and corrects the
+                // record (a stepped-down tier, a preview, a dead address),
+                // and a stream that will not play is set aside as before.
+                let trusted = await MainActor.run {
+                    CustomSourceResults.shared.lastChosen(query) == pin
+                        || CustomSourceStats.shared.successRate(pin.sourceID, platform: pin.platform) >= 0.9
+                }
+                var found: CustomSourceResults.Found
+                var verify = false
+                if trusted, let tier = LXQualityToken.named(pin.token)?.tier,
+                   let assumed = try? await unchecked(address, tier: tier) {
+                    found = assumed
+                    verify = true
+                } else {
+                    found = try await checked(address, durationMS: durationMS, token: pin.token)
+                }
                 let elapsed = (clock.now - start).components
                 found.elapsed = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
                 let answer = found
@@ -366,6 +398,27 @@ struct CustomAudioSource: AudioSource {
                     CustomSourceResults.shared.record(query, pin, .found(answer))
                     CustomSourceStats.shared.note(pin.sourceID, platform: pin.platform, token: pin.token,
                                                   found: answer.stream.quality == nil ? nil : true)
+                }
+                if verify {
+                    Task {
+                        do {
+                            var real = try await checked(address, durationMS: durationMS, token: pin.token)
+                            // A probe that could not connect tells nothing;
+                            // the trusted record stands.
+                            guard real.stream.quality != nil else { return }
+                            real.elapsed = answer.elapsed
+                            let corrected = real
+                            await MainActor.run {
+                                CustomSourceResults.shared.record(query, pin, .found(corrected))
+                            }
+                        } catch {
+                            guard !(error is CancellationError) else { return }
+                            let reason = PlaybackFailure.describe(error)
+                            await MainActor.run {
+                                CustomSourceResults.shared.record(query, pin, .failed(reason))
+                            }
+                        }
+                    }
                 }
                 return answer
             } catch {
@@ -617,6 +670,19 @@ struct CustomAudioSource: AudioSource {
     /// lower tier before falling back to it.
     static func stream(_ address: String, durationMS: Int, token: String? = nil) async throws -> AudioSourceStream {
         try await checked(address, durationMS: durationMS, token: token).stream
+    }
+
+    /// The address taken at the tier asked for, without reading its first
+    /// bytes: for a trusted source (`ask`), whose probe runs behind
+    /// playback instead of in front of it. The decryption key is still
+    /// attached, as playback needs it on the address.
+    static func unchecked(_ address: String, tier: AudioQuality) async throws -> CustomSourceResults.Found {
+        guard let parsed = LXScriptRuntime.url(address), parsed.host != nil else {
+            throw AudioSourceMiss.noStream(String(localized: "返回的播放地址无效"))
+        }
+        let keyed = try await ContentDecryption.findKey(parsed)
+        let url = keyed?.url ?? parsed
+        return .init(stream: AudioSourceStream(url: url, quality: tier), elapsed: 0)
     }
 
     /// `stream`, with the size and format the first bytes told.

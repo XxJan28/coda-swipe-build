@@ -46,6 +46,7 @@ final class QueuePrefetcher {
     private var request: QueuePrefetchRequest?
     private var generation = 0
     private var worker: Task<Void, Never>?
+    private var preResolveTasks: [Task<Void, Never>] = []
     private var pendingDownloadTrackIDs: Set<Int> = []
     private var windowBytes: Int64 = 0
     private var visitedTrackIDs: Set<Int> = []
@@ -130,6 +131,8 @@ final class QueuePrefetcher {
         request = nil
         worker?.cancel()
         worker = nil
+        preResolveTasks.forEach { $0.cancel() }
+        preResolveTasks = []
     }
 
     private func startWorker(_ request: QueuePrefetchRequest) {
@@ -186,8 +189,18 @@ final class QueuePrefetcher {
         }
     }
 
+    /// How many upcoming songs get their address resolved ahead of the
+    /// serial downloads, so a quick swipe past the next song still lands
+    /// on an address the sources already gave (`PlaybackSourceResolver`
+    /// shares it with playback). Resolving is a few small requests, not
+    /// the file, so it runs on a metered path too, where only the next
+    /// song is downloaded whole.
+    private static let preResolveCount = 3
+
     private func run(_ request: QueuePrefetchRequest, ticket: Int) async {
-        let tracks = request.metered ? Array(limits.window(request.tracks).prefix(1)) : limits.window(request.tracks)
+        let window = limits.window(request.tracks)
+        let tracks = request.metered ? Array(window.prefix(1)) : window
+        preResolve(Array(window.prefix(Self.preResolveCount)), request: request, ticket: ticket)
         while let track = tracks.first(where: { !visitedTrackIDs.contains($0.id) && !pendingDownloadTrackIDs.contains($0.id) }) {
             guard isCurrent(ticket) else { return }
             // Held: the next song waits for the release (`update`).
@@ -226,7 +239,11 @@ final class QueuePrefetcher {
                 guard isCurrent(ticket) else { return }
                 guard let stored else { continue }
                 windowBytes += stored
-                await completion(track)
+                // Artwork and lyrics are kept beside the worker, not in it:
+                // a slow lyrics answer used to hold up the next song's
+                // download, which is the one playback is waiting on.
+                let completion = completion
+                Task { await completion(track) }
                 if isCurrent(ticket) { completedTrackIDs.append(track.id) }
             } catch {
                 guard isCurrent(ticket) else { return }
@@ -234,6 +251,25 @@ final class QueuePrefetcher {
                 // playback timer; an unavailable song only consumes its slot.
                 if error is URLError { windowStopped = true; return }
             }
+        }
+    }
+
+    /// Resolves the next few songs' addresses beside the worker. The
+    /// answers land in `resolutions` (and, through the resolver, in the
+    /// address playback shares), so the worker and a swipe both reuse
+    /// them instead of asking again. Songs already on the device are
+    /// skipped; buffering holds new work as it holds the window.
+    private func preResolve(_ tracks: [Track], request: QueuePrefetchRequest, ticket: Int) {
+        for track in tracks where !pendingDownloadTrackIDs.contains(track.id) && !isDownloaded(track.id) {
+            let task = Task { [weak self] in
+                guard let self, self.isCurrent(ticket), !self.held else { return }
+                do {
+                    if try await self.cache.entry(for: track.id, goal: Self.goal(request.quality)) != nil { return }
+                } catch { return }
+                guard self.isCurrent(ticket), !self.held else { return }
+                _ = try? await self.resolve(track, quality: request.quality)
+            }
+            preResolveTasks.append(task)
         }
     }
 

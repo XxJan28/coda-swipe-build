@@ -66,14 +66,25 @@ enum AudioSourceResolver {
                                    purpose: Purpose = .playback) async -> [any AudioSource] {
         let origin = AudioSourceID(platform: query.origin)
         let enabled = await enabledPlatforms()
-        var usable: [any AudioSource] = []
         let plugins = await MainActor.run { PluginManager.shared.foreignAudioSources }
-        for source in plugins + platformSources where source.id != origin && !excluded.contains(source.id) {
-            if purpose == .prefetch, wholeFileSources.contains(source.id) { continue }
-            if let platform = source.id.platform, !enabled.contains(platform) { continue }
-            if await source.isAvailable() { usable.append(source) }
+        let eligible = (plugins + platformSources).filter { source in
+            guard source.id != origin, !excluded.contains(source.id) else { return false }
+            if purpose == .prefetch, wholeFileSources.contains(source.id) { return false }
+            if let platform = source.id.platform, !enabled.contains(platform) { return false }
+            return true
         }
-        return usable
+        // Asked at once, in the sources' own order: a plugin source can take
+        // seconds to answer, and asking one after another put that wait in
+        // front of every race.
+        let available = await withTaskGroup(of: (Int, Bool).self) { group in
+            for (index, source) in eligible.enumerated() {
+                group.addTask { (index, await source.isAvailable()) }
+            }
+            var flags = [Bool](repeating: false, count: eligible.count)
+            for await (index, isAvailable) in group { flags[index] = isAvailable }
+            return flags
+        }
+        return eligible.enumerated().filter { available[$0.offset] }.map { $0.element }
     }
 
     /// The enabled custom sources alone. An encrypted winner that cannot be
@@ -155,16 +166,23 @@ enum AudioSourceResolver {
     ) async -> Outcome {
         // Imported scripts can be edited, replaced or recover at any time.
         let remembers = !source.id.isImported
+        if remembers, await AudioSourceFailureMemory.shared.breakerIsOpen(source.id) {
+            return .failed(PlaybackFailure.describe(TimeoutError()))
+        }
         if remembers, let reason = await AudioSourceFailureMemory.shared.reason(source.id, query) { return .failed(reason) }
         do {
             let stream = try await withTimeout(timeout) { try await source.resolve(query, quality: quality) }
             guard let stream else { throw AudioSourceMiss.noMatch }
+            if remembers { await AudioSourceFailureMemory.shared.noteAnswer(source.id) }
             return .found(stream)
         } catch {
             let reason = PlaybackFailure.describe(error)
             if !Task.isCancelled {
                 if remembers, let miss = error as? AudioSourceMiss {
                     await AudioSourceFailureMemory.shared.remember(miss, source: source.id, query)
+                    await AudioSourceFailureMemory.shared.noteAnswer(source.id)
+                } else if remembers, error is TimeoutError || (error as? URLError)?.code == .timedOut {
+                    await AudioSourceFailureMemory.shared.noteTimeout(source.id)
                 }
                 log.error("source=\(source.id.rawValue, privacy: .public) operation=resolve error=\(reason, privacy: .public)")
             }
@@ -277,6 +295,36 @@ actor AudioSourceFailureMemory {
 
     private var misses: [Key: (reason: String, expiry: Date)] = [:]
 
+    /// A platform that times out twice running is skipped for a minute: a
+    /// dead interface otherwise stretches every song's race to its timeout.
+    /// A definite answer (a stream, or no copy of the song) clears the count.
+    private var timeoutStreak: [AudioSourceID: Int] = [:]
+    private var breakerOpenUntil: [AudioSourceID: Date] = [:]
+    private static let breakerThreshold = 2
+    private static let breakerCooldown: TimeInterval = 60
+
+    func breakerIsOpen(_ source: AudioSourceID) -> Bool {
+        guard let until = breakerOpenUntil[source] else { return false }
+        if until > Date() { return true }
+        breakerOpenUntil[source] = nil
+        return false
+    }
+
+    func noteTimeout(_ source: AudioSourceID) {
+        let streak = (timeoutStreak[source] ?? 0) + 1
+        if streak >= Self.breakerThreshold {
+            breakerOpenUntil[source] = Date().addingTimeInterval(Self.breakerCooldown)
+            timeoutStreak[source] = 0
+        } else {
+            timeoutStreak[source] = streak
+        }
+    }
+
+    func noteAnswer(_ source: AudioSourceID) {
+        timeoutStreak[source] = nil
+        breakerOpenUntil[source] = nil
+    }
+
     func reason(_ source: AudioSourceID, _ query: AudioSourceQuery) -> String? {
         let key = Key(source: source, query: query)
         guard let miss = misses[key] else { return nil }
@@ -293,6 +341,8 @@ actor AudioSourceFailureMemory {
 
     func removeAll() {
         misses.removeAll()
+        timeoutStreak.removeAll()
+        breakerOpenUntil.removeAll()
     }
 }
 
@@ -405,6 +455,8 @@ enum QualityRace {
         case hedge(Int)
         /// A slow answer has waited long enough for a quick one.
         case graceEnded
+        /// The race's hard cap: whatever is in hand plays, or nothing does.
+        case hardEnded
     }
 
     static func run<T: Sendable>(
@@ -429,6 +481,10 @@ enum QualityRace {
     ///   - catchUp: once the first `lead` entries have all answered and one
     ///     of them has a stream, the others have at most `seconds` more to
     ///     beat it, rather than the rest of the window.
+    ///   - hardDeadline: seconds after which the race returns whatever it
+    ///     has, even when no entry has answered. The window alone only caps
+    ///     waiting for a better tier; without this a race of slow sources
+    ///     lasts as long as the slowest entry's own timeout.
     static func run<T: Sendable>(
         _ entries: [@Sendable () async -> Answer<T>],
         goal: Goal,
@@ -439,7 +495,8 @@ enum QualityRace {
         catchUp: (lead: Int, seconds: TimeInterval)? = nil,
         playableFloor: AudioQuality? = nil,
         slowGrace: TimeInterval = QualityRace.slowGrace,
-        isSlow: (@Sendable (T) -> Bool)? = nil
+        isSlow: (@Sendable (T) -> Bool)? = nil,
+        hardDeadline: TimeInterval? = nil
     ) async -> (winner: Int?, answers: [Answer<T>?]) {
         guard !entries.isEmpty else { return (nil, []) }
         let deadline = shared ?? Deadline(after: window)
@@ -467,6 +524,12 @@ enum QualityRace {
                     try? await Task.sleep(for: min(left, QualityRace.deadlinePoll))
                 }
                 return .windowEnded
+            }
+            if let hardDeadline {
+                group.addTask {
+                    try? await Task.sleep(nanoseconds: UInt64(max(0, hardDeadline) * 1_000_000_000))
+                    return .hardEnded
+                }
             }
             defer { group.cancelAll() }
 
@@ -527,6 +590,8 @@ enum QualityRace {
                     graceEnded = true
                 case .hedge(let round):
                     startNext = round == hedgeRound ? 1 : 0
+                case .hardEnded:
+                    return (best?.index, answers)
                 }
                 if graceEnded, let best, best.rank >= 200 { return (best.index, answers) }
                 if let catchUp, !caughtUp, best != nil, leadAnswered >= min(catchUp.lead, entries.count) {

@@ -21,6 +21,7 @@ workflows:
           cp patch/PlayerService.swift coda/Sources/Coda/Core/Player/PlayerService.swift
           cp patch/PlaybackSourceResolver.swift coda/Sources/Coda/Core/Player/PlaybackSourceResolver.swift
           cp patch/AudioSourceResolver.swift coda/Sources/Coda/Core/Player/AudioSources/AudioSourceResolver.swift
+          cp patch/AudioSourceMatching.swift coda/Sources/Coda/Core/Player/AudioSources/AudioSourceMatching.swift
           cp patch/CustomAudioSource.swift coda/Sources/Coda/Core/Player/AudioSources/CustomSource/CustomAudioSource.swift
       - name: Build unsigned iOS IPA
         script: |

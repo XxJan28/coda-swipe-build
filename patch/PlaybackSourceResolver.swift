@@ -117,8 +117,84 @@ enum PlaybackSourceResolver {
     /// rather than the rest of the race's window.
     static let catchUp: TimeInterval = 2.5
 
-    /// Asks the track's own platform.
+    /// An answer prefetch already raced for, kept briefly for playback: the
+    /// address the next song will be fetched from is the address it will
+    /// play from, so swiping to it need not ask every source again. Stream
+    /// addresses expire, hence the short life (inside the prefetcher's own
+    /// three minutes). Only prefetch fills this; playback only reads it, so
+    /// a replay still asks afresh.
+    private struct SharedResolution {
+        var resolution: Resolution
+        var goal: QualityRace.Goal
+        var mode: PlaybackSourceMode
+        var expiry: Date
+    }
+
+    private static var sharedResolutions: [Int: SharedResolution] = [:]
+    static let sharedLifetime: TimeInterval = 150
+
+    private static func sharedResolution(for track: Track, goal: QualityRace.Goal,
+                                         mode: PlaybackSourceMode,
+                                         excluding excluded: Set<AudioSourceID>) -> Resolution? {
+        guard let shared = sharedResolutions[track.id] else { return nil }
+        guard shared.expiry > Date(), shared.mode == mode, shared.goal.covers(goal),
+              let url = shared.resolution.url, !shared.resolution.isTrial else {
+            sharedResolutions[track.id] = nil
+            return nil
+        }
+        // A winner playback has since set aside (its stream would not play)
+        // must not come back through here.
+        if let external = shared.resolution.external {
+            guard !excluded.contains(external.id) else { return nil }
+        } else if let ownID = AudioSourceID(platform: track.provider), excluded.contains(ownID) {
+            return nil
+        }
+        // A decrypted local copy may have been pruned since prefetch.
+        if url.isFileURL, !FileManager.default.fileExists(atPath: url.path) {
+            sharedResolutions[track.id] = nil
+            return nil
+        }
+        return shared.resolution
+    }
+
+    private static func share(_ resolution: Resolution, for track: Track,
+                              goal: QualityRace.Goal, mode: PlaybackSourceMode) {
+        guard resolution.url != nil, !resolution.isTrial else { return }
+        let now = Date()
+        if sharedResolutions.count > 50 {
+            sharedResolutions = sharedResolutions.filter { $0.value.expiry > now }
+        }
+        sharedResolutions[track.id] = SharedResolution(
+            resolution: resolution, goal: goal, mode: mode,
+            expiry: now.addingTimeInterval(sharedLifetime))
+    }
+
+    /// How long the track's own platform has to answer, spatial mix and
+    /// all. It used to have no limit, so a hung interface held the whole
+    /// race (and the silence before the song) open.
+    static let officialTimeout: TimeInterval = 10
+
+    private final class OfficialBox: @unchecked Sendable {
+        let value: Official
+        init(_ value: Official) { self.value = value }
+    }
+
+    /// Asks the track's own platform. A platform that fetches the whole
+    /// file per request (Qishui) keeps its longer leash.
     static func official(_ track: Track) async -> Official {
+        let box = TrackBox(track)
+        let timeout = track.provider.descriptor.audioSourceFetchesWholeFile
+            ? AudioSourceResolver.qishuiTimeout : officialTimeout
+        do {
+            return try await AudioSourceResolver.withTimeout(timeout) {
+                OfficialBox(await Self.fetchOfficial(box.track))
+            }.value
+        } catch {
+            return Official(error: error)
+        }
+    }
+
+    private static func fetchOfficial(_ track: Track) async -> Official {
         let settings = SettingsManager.shared
         do {
             // The spatial mix is asked for alone first: a platform without it
@@ -154,11 +230,16 @@ enum PlaybackSourceResolver {
             + "\(goal.strict ? " strict" : "")\(goal.spatial ? " spatial" : "") "
             + "excluded=\(excluded.map(\.rawValue).sorted()) known=\(known.map { $0.error == nil ? "ok" : "failed" } ?? "none") "
             + "purpose=\(purpose == .playback ? "playback" : "prefetch")")
+        if purpose == .playback, known == nil,
+           let shared = sharedResolution(for: track, goal: goal, mode: mode, excluding: excluded) {
+            PlaybackDiagnostics.note("resolve shared \(track.id) from prefetch")
+            return shared
+        }
         var resolution: Resolution
         switch mode {
         case .custom:
             // An encrypted file arrives decrypted (`AudioSourceResolver`).
-            resolution = await resolveCustom(track, excluding: excluded, wanted: wanted)
+            resolution = await resolveCustom(track, excluding: excluded, wanted: wanted, purpose: purpose)
         case .official:
             resolution = await resolveRace(track, official: known, excluding: excluded.union([.custom]),
                                            purpose: purpose, goal: goal)
@@ -239,21 +320,43 @@ enum PlaybackSourceResolver {
         }
         PlaybackDiagnostics.note("resolve end \(track.id) -> \(chosen) in \(String(format: "%.1f", Date().timeIntervalSince(start)))s "
             + "attempted=\(resolution.attemptedSources.map(\.rawValue).sorted()) failures=\(resolution.failure.lines)")
+        if purpose == .prefetch { share(resolution, for: track, goal: goal, mode: mode) }
         return resolution
     }
 
-    /// Only the custom sources; the platforms are never asked.
+    private final class ResolutionBox: @unchecked Sendable {
+        let value: Resolution
+        init(_ value: Resolution) { self.value = value }
+    }
+
+    /// Only the custom sources; the platforms are never asked. Playback caps
+    /// the wait: the scripts' own timeouts would otherwise let one song sit
+    /// silent far longer than any platform race.
     private static func resolveCustom(_ track: Track, excluding excluded: Set<AudioSourceID>,
-                                      wanted: AudioQuality) async -> Resolution {
+                                      wanted: AudioQuality,
+                                      purpose: AudioSourceResolver.Purpose) async -> Resolution {
         var failure = PlaybackFailure()
         guard await CustomAudioSource().isAvailable() else {
             failure.sources = [.init(source: .custom, reason: CustomSourceDownload.Failure.noSource.localizedDescription)]
             return Resolution(failure: failure)
         }
-        let replacement = await AudioSourceResolver.resolve(track, quality: wanted, excluding: excluded)
-        failure.sources = replacement.failures
-        return Resolution(url: replacement.source?.url, external: replacement.source,
-                          attemptedSources: replacement.attemptedSources, failure: failure)
+        let box = TrackBox(track)
+        let ask: @Sendable () async -> Resolution = {
+            let replacement = await AudioSourceResolver.resolve(box.track, quality: wanted, excluding: excluded)
+            var failure = PlaybackFailure()
+            failure.sources = replacement.failures
+            return Resolution(url: replacement.source?.url, external: replacement.source,
+                              attemptedSources: replacement.attemptedSources, failure: failure)
+        }
+        guard purpose == .playback else { return await ask() }
+        do {
+            return try await AudioSourceResolver.withTimeout(QualityRace.window + 6) {
+                ResolutionBox(await ask())
+            }.value
+        } catch {
+            failure.sources = [.init(source: .custom, reason: PlaybackFailure.describe(error))]
+            return Resolution(attemptedSources: [.custom], failure: failure)
+        }
     }
 
     private enum Candidate: @unchecked Sendable {
@@ -319,7 +422,16 @@ enum PlaybackSourceResolver {
         // time (`CustomAudioSource`) and answer as one entry here.
         let custom = CustomAudioSource()
         let usesCustom = excluded.contains(.custom) ? false : await custom.isAvailable()
+        // The platforms get a head start: when one of them serves the tier
+        // at once, the scripts are never asked, so their quota and rate
+        // limits are spent only on songs the platforms cannot serve. With
+        // no platform in the race there is nothing to wait for.
+        let customDelay: TimeInterval = officialEntries.isEmpty && others.isEmpty ? 0 : 0.2
         let customEntries: [@Sendable () async -> QualityRace.Answer<Candidate>] = usesCustom ? [{
+            if customDelay > 0 {
+                do { try await Task.sleep(nanoseconds: UInt64(customDelay * 1_000_000_000)) }
+                catch { return .failed(PlaybackFailure.describe(CancellationError()), nil) }
+            }
             do {
                 let stream = try await AudioSourceResolver.withTimeout(AudioSourceResolver.importedTimeout) {
                     try await custom.resolve(query, goal: goal, store: .shared, within: deadline)
@@ -352,9 +464,21 @@ enum PlaybackSourceResolver {
         // Playback takes the first playable stream at or above the higher
         // tier rather than holding out for the expected one; prefetch keeps
         // racing for the full tier so the cache holds what playback wants.
+        // Playback also caps the whole race: the window only limits waiting
+        // for a better tier, so without a hard cap a song every source is
+        // slow on stays silent until the slowest entry times out. Prefetch
+        // keeps the longer leash; nobody is listening to it. A whole-file
+        // source in the race (Qishui) keeps its own longer timeout, since
+        // it may be the only one that can serve the song at all.
+        let wholeFile = others.contains {
+            AudioSourceResolver.timeout(for: $0.id) > AudioSourceResolver.sourceTimeout
+        } || (asksOwn && track.provider.descriptor.audioSourceFetchesWholeFile)
+        let hardCap: TimeInterval? = purpose == .playback
+            ? (wholeFile ? AudioSourceResolver.qishuiTimeout : QualityRace.window + 4) : nil
         let (winner, answers) = await QualityRace.run(
             timed, goal: goal, deadline: deadline,
-            playableFloor: purpose == .playback ? .higher : nil, isSlow: { $0.isSlow })
+            playableFloor: purpose == .playback ? .higher : nil, isSlow: { $0.isSlow },
+            hardDeadline: hardCap)
         PlaybackDiagnostics.note("  race winner=\(winner.map { names[$0] } ?? "none") unanswered=\(answers.indices.filter { answers[$0] == nil }.map { names[$0] })")
 
         // The race may end before the platform answers; then it was not asked.

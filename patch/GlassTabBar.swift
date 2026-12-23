@@ -322,7 +322,7 @@ struct IOSMiniPlayerBar: View {
             MiniPlayerControls(
                 isPlaying: player.isPlaying,
                 isLoading: player.showsPlaybackLoading,
-                tapSuppressed: tapSuppressed,
+                suppressTapUntil: suppressTapUntil,
                 tint: ink ?? PlayerControlAppearance.barTint,
                 drawsBackground: presentation.drawsBackground,
                 spacing: presentation.isInline ? 8 : 10)
@@ -652,21 +652,32 @@ private struct MiniPlayerPagingSummary: View {
 private struct MiniPlayerControls: View, Equatable {
     let isPlaying: Bool
     let isLoading: Bool
-    let tapSuppressed: Bool
+    /// When tap suppression ends. Passed as a date and judged at tap time:
+    /// a Bool frozen at body time stayed true after a paused swipe, since
+    /// nothing refreshed the bar when the suppression ran out, and the
+    /// buttons stopped answering.
+    let suppressTapUntil: Date
     let tint: Color
     let drawsBackground: Bool
     let spacing: CGFloat
 
     @EnvironmentObject private var player: PlayerService
 
+    // `suppressTapUntil` joins the comparison even though the body does
+    // not read it: left out, the Equatable skip would keep the old date
+    // and the actions would judge suppression by it. It changes once per
+    // swipe, so the buttons rebuild once then, not per swipe frame.
+    // Anything added here must join the comparison for the same reason.
     static func == (lhs: MiniPlayerControls, rhs: MiniPlayerControls) -> Bool {
         lhs.isPlaying == rhs.isPlaying
             && lhs.isLoading == rhs.isLoading
-            && lhs.tapSuppressed == rhs.tapSuppressed
+            && lhs.suppressTapUntil == rhs.suppressTapUntil
             && lhs.tint == rhs.tint
             && lhs.drawsBackground == rhs.drawsBackground
             && lhs.spacing == rhs.spacing
     }
+
+    private var tapSuppressed: Bool { Date() < suppressTapUntil }
 
     var body: some View {
         HStack(spacing: spacing) {
