@@ -841,6 +841,16 @@ var body: some View {
             .blur(radius: 36)
             .saturation(1.25)
             .scaleEffect(1.15)
+            // Fade the fill out toward the bottom so its own lower
+            // edge never reads as a line against the page color.
+            .mask {
+                LinearGradient(stops: [
+                    .init(color: .black, location: 0),
+                    .init(color: .black, location: 0.45),
+                    .init(color: .black.opacity(0.4), location: 0.75),
+                    .init(color: .clear, location: 0.92),
+                ], startPoint: .top, endPoint: .bottom)
+            }
         }
         // Foreground: original aspect ratio, fully visible, anchored
         // to the top so it starts under the status bar.
@@ -848,6 +858,23 @@ var body: some View {
             Color.clear
         }
         .frame(width: width, height: baseHeight, alignment: .top)
+        // Dissolve the fitted photo's own bottom edge: aspect-fit can
+        // end well above the hero's bottom (portrait photos), and
+        // without this alpha fade that edge is a hard horizontal line
+        // across the gradient. Fading the foreground into the blurred
+        // fill behind it removes the line wherever the photo ends.
+        .mask {
+            if reduceTransparency {
+                Color.black
+            } else {
+                LinearGradient(stops: [
+                    .init(color: .black, location: 0),
+                    .init(color: .black, location: 0.42),
+                    .init(color: .black.opacity(0.5), location: 0.66),
+                    .init(color: .clear, location: 0.86),
+                ], startPoint: .top, endPoint: .bottom)
+            }
+        }
         if !reduceTransparency {
             // Progressive blur over the bottom ~40%: a blurred copy of
             // the same photo, masked in from mid-height down.
@@ -857,9 +884,11 @@ var body: some View {
                 .blur(radius: 28)
                 .mask {
                     LinearGradient(stops: [
-                        .init(color: .clear, location: 0.52),
-                        .init(color: .black.opacity(0.55), location: 0.72),
-                        .init(color: .black, location: 0.92),
+                        .init(color: .clear, location: 0.38),
+                        .init(color: .black.opacity(0.55), location: 0.6),
+                        .init(color: .black, location: 0.78),
+                        .init(color: .black.opacity(0.35), location: 0.92),
+                        .init(color: .clear, location: 1),
                     ], startPoint: .top, endPoint: .bottom)
                 }
         }
@@ -867,9 +896,13 @@ var body: some View {
         // end is fully opaque page color, so the hero's bottom edge is
         // indistinguishable from the list background below it.
         LinearGradient(stops: [
-            .init(color: pageColor.opacity(0), location: reduceTransparency ? 0.3 : 0.42),
-            .init(color: pageColor.opacity(0.38), location: 0.62),
-            .init(color: pageColor.opacity(0.78), location: 0.82),
+            .init(color: pageColor.opacity(0), location: reduceTransparency ? 0.22 : 0.34),
+            .init(color: pageColor.opacity(0.35), location: 0.58),
+            .init(color: pageColor.opacity(0.75), location: 0.76),
+            // Fully opaque well before the bottom edge, in exactly
+            // the page color, so the last stretch of hero and the
+            // list below are one solid field with no seam.
+            .init(color: pageColor, location: 0.9),
             .init(color: pageColor, location: 1),
         ], startPoint: .top, endPoint: .bottom)
         .frame(width: width, height: height)
