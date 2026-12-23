@@ -1594,6 +1594,7 @@ struct NowPlayingTrackMoreMenu: View {
     var onOpenDestination: ((Destination) -> Void)? = nil
     @EnvironmentObject private var account: AccountStore
     @ObservedObject private var mode = AggregateMode.shared
+    @State private var showModePicker = false
 
     #if os(macOS)
     @EnvironmentObject private var settings: SettingsManager
@@ -1602,6 +1603,9 @@ struct NowPlayingTrackMoreMenu: View {
 
     var body: some View {
         menu
+            .sheet(isPresented: $showModePicker) {
+                PersonalFMModePicker()
+            }
     }
 
     @ViewBuilder
@@ -1671,6 +1675,23 @@ struct NowPlayingTrackMoreMenu: View {
 
     @ViewBuilder
     private var menuContents: some View {
+        // The roaming mode switch belongs to the roaming player's own
+        // 「…」 menu: shown only while personal FM is playing, never
+        // during regular playback.
+        if player.isFMMode {
+            Button {
+                #if os(macOS)
+                showsMorePopover = false
+                #endif
+                // Present on the next runloop so the menu's dismissal
+                // transaction cannot swallow the sheet.
+                DispatchQueue.main.async { showModePicker = true }
+            } label: {
+                Label("私人漫游模式 · \(player.fmMode.name)",
+                      systemImage: player.fmMode.systemImage)
+            }
+            Divider()
+        }
         if usesPortraitStyle {
             portraitMenuContents
         } else {
