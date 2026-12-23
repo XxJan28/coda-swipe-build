@@ -546,10 +546,13 @@ struct IOSMiniPlayerBar: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { finish() }
         }
         if committed {
-            // Switch at once: source resolution runs alongside the paging
-            // animation instead of after it, so the new stream starts
-            // buffering the moment the finger lifts.
-            if goNext { player.next() } else { player.previous() }
+            // Let the paging animation get going before next()/previous()
+            // starts source resolution and metadata work on the main
+            // thread; 120ms is inaudible next to stream buffering.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                guard generation == swipeGeneration else { return }
+                if goNext { player.next() } else { player.previous() }
+            }
         }
     }
 
