@@ -1759,7 +1759,10 @@ struct NowPlayingTrackMoreMenu: View {
                 #if os(macOS)
                 showsMorePopover = false
                 #endif
-                showFMModePicker = true
+                // Present on the next runloop: setting the sheet state in the
+                // same turn as the menu/popover dismissal can swallow the
+                // presentation while the menu is still closing.
+                DispatchQueue.main.async { showFMModePicker = true }
             } label: {
                 Label("私人漫游模式 · \(player.fmMode.name)",
                       systemImage: player.fmMode.systemImage)

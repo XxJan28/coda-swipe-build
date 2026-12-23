@@ -581,15 +581,33 @@ private struct ArtistImmersiveHero: View {
                     ], startPoint: .top, endPoint: .bottom)
                 }
                 .accessibilityHidden(true)
-                // Scrim: darkens the top under the navigation bar and the
-                // bottom behind the name, whatever the photo's brightness.
-                LinearGradient(stops: [
-                    .init(color: .black.opacity(0.28), location: 0),
-                    .init(color: .clear, location: 0.30),
-                    .init(color: .clear, location: 0.52),
-                    .init(color: .black.opacity(0.55), location: 0.72),
-                    .init(color: .black.opacity(0.78), location: 1),
-                ], startPoint: .top, endPoint: .bottom)
+                // Scrims, whatever the photo's brightness. The top one is
+                // deep enough at the navigation bar for the back button to
+                // read on a bright photo. The name scrim is anchored by a
+                // fixed distance from the bottom, not by proportion of the
+                // hero height, so a two-line name (and the shorter
+                // landscape hero) stays covered: its fade-in finishes
+                // above the tallest name block, then holds to the bottom.
+                VStack(spacing: 0) {
+                    LinearGradient(stops: [
+                        .init(color: .black.opacity(0.50), location: 0),
+                        .init(color: .black.opacity(0.38), location: 0.55),
+                        .init(color: .clear, location: 1),
+                    ], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 160)
+                    Spacer(minLength: 0)
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    LinearGradient(stops: [
+                        .init(color: .clear, location: 0),
+                        .init(color: .black.opacity(0.55), location: 0.35),
+                        .init(color: .black.opacity(0.78), location: 1),
+                    ], startPoint: .top, endPoint: .bottom)
+                    .frame(height: min(260, geometry.size.height))
+                }
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
 

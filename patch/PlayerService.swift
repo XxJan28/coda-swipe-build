@@ -1445,18 +1445,27 @@ final class PlayerService: ObservableObject {
 
     /// Switches the 私人漫游 listening mode and jumps straight to the new
     /// mode's first song. The current song keeps playing while that song is
-    /// fetched, so a slow or failed refill never leaves a gap: on failure
-    /// the current song simply carries on. A paused feed switches track
-    /// but stays paused. Picking the current mode does nothing.
+    /// fetched, and the mode and queue only change once the fetch succeeds,
+    /// so a slow or failed refill never leaves a gap or a mismatched
+    /// mode/queue: on failure the old mode simply carries on. A paused feed
+    /// switches track but stays paused. Picking the current mode does
+    /// nothing, or cancels a switch still fetching.
     /// - Parameter immediatelySwitchTrack: false only records the mode (and
     ///   warms the queue) for callers about to start FM themselves.
     func setFMMode(_ mode: PersonalFMMode, immediatelySwitchTrack: Bool = true) {
-        guard mode != fmMode else { return }
-        fmMode = mode
-        fmModeSwitchID = nil
-        guard isFMMode else { return }
-        fmUpcoming = []
-        if !immediatelySwitchTrack {
+        guard mode != fmMode else {
+            // Re-picking the current mode cancels a switch still fetching
+            // its first song; nothing else has changed yet.
+            fmModeSwitchID = nil
+            return
+        }
+        guard isFMMode, immediatelySwitchTrack else {
+            // Record-only: the caller is about to start FM itself, so the
+            // mode (and a warmed queue) must be in place synchronously.
+            fmMode = mode
+            fmModeSwitchID = nil
+            guard isFMMode else { return }
+            fmUpcoming = []
             Task {
                 guard let more = try? await MusicLibrary.personalFM(mode: mode),
                       isFMMode, fmMode == mode, fmUpcoming.isEmpty else { return }
@@ -1464,23 +1473,25 @@ final class PlayerService: ObservableObject {
             }
             return
         }
+        // Offline guard before touching any state: the old mode, queue and
+        // any refill in flight all carry on untouched, so nothing is left
+        // hanging (a superseded refill used to strand `fmLoadID`).
         if usesOfflineQueue {
             ToastCenter.shared.show(String(localized: "离线时无法切换漫游模式，继续当前歌曲"))
             return
         }
-        if fmLoadID != nil || currentTrack == nil {
-            // A refill for the old mode is in flight (or nothing is playing
-            // to carry over): abandon it and load the new mode right away.
-            fmLoadID = nil
-            Task { await fmAdvance() }
-            return
-        }
+        // Fetch first, commit on success: until the new mode's first song
+        // is in hand, `fmMode`/`fmUpcoming` still describe the old mode,
+        // so a failed fetch leaves them consistent with what's playing.
+        // A refill already in flight (`fmLoadID`) or no current track
+        // needs no special case: committing supersedes the refill via
+        // `startPlaying`, and failure leaves it to carry on in the old mode.
         let requestID = UUID()
         fmModeSwitchID = requestID
         let previousTrackID = currentTrack?.id
         Task {
             let refill = await PersonalFMRefill.load(mode: mode) {
-                self.fmModeSwitchID == requestID && self.fmMode == mode && self.isFMMode
+                self.fmModeSwitchID == requestID
             }
             guard fmModeSwitchID == requestID else { return }
             fmModeSwitchID = nil
@@ -1490,17 +1501,20 @@ final class PlayerService: ObservableObject {
                 }
                 return
             }
-            guard isFMMode, fmMode == mode, currentTrack?.id == previousTrackID else {
+            fmMode = mode
+            guard isFMMode, currentTrack?.id == previousTrackID else {
                 // The user already moved on (next/trash/track end) while the
                 // fetch ran; keep the batch as the upcoming queue instead of
                 // yanking playback away from the song they landed on.
-                if isFMMode, fmMode == mode, fmUpcoming.isEmpty {
-                    fmUpcoming = tracks
-                }
+                if isFMMode { fmUpcoming = tracks }
                 return
             }
             fmUpcoming = Array(tracks.dropFirst())
-            let wasPlaying = isPlaying
+            // `fmLoadID` set means the previous song ended (or next was
+            // tapped) during the fetch and a refill paused playback
+            // waiting — that is not a user pause, so keep playing. No
+            // previous track likewise means start right away.
+            let wasPlaying = isPlaying || fmLoadID != nil || previousTrackID == nil
             startPlaying(first)
             if !wasPlaying { pause() }
             if fmUpcoming.isEmpty {
@@ -1537,12 +1551,16 @@ final class PlayerService: ObservableObject {
             pause()
             let requestID = UUID()
             fmLoadID = requestID
-            // A mode switch mid-refill supersedes it: `setFMMode` clears
-            // `fmLoadID` and advances again in the new mode.
+            // A mode switch mid-refill supersedes it once it commits the
+            // new mode. Clear our own ID so loading never hangs, but never
+            // a newer refill's.
             let refill = await PersonalFMRefill.load(mode: mode) {
                 self.fmLoadID == requestID && self.fmMode == mode
             }
-            if refill == .superseded { return }
+            if refill == .superseded {
+                if fmLoadID == requestID { fmLoadID = nil }
+                return
+            }
             if case .loaded(let tracks) = refill { fmUpcoming = tracks }
             fmLoadID = nil
         }

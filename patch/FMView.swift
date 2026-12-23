@@ -257,6 +257,11 @@ struct PersonalFMModePicker: View {
     var body: some View {
         NavigationStack {
             ScrollView {
+                // One glass container for every mode face: OS 26 renders them
+                // as shared Liquid Glass, older systems pass through to each
+                // card's compatGlass. Spacing stays under the 12pt card gaps
+                // so adjacent faces never merge into one blob.
+                CompatGlassGroup(spacing: 8) {
                 VStack(alignment: .leading, spacing: Theme.Spacing.section) {
                     VStack(spacing: Theme.Spacing.control) {
                         ForEach(PersonalFMMode.primary) { mode in
@@ -283,6 +288,7 @@ struct PersonalFMModePicker: View {
                         .frame(maxWidth: .infinity, alignment: .center)
                 }
                 .padding(Theme.Layout.contentInset)
+                }
             }
             .navigationTitle("漫游模式")
             #if os(iOS)
@@ -337,10 +343,12 @@ struct PersonalFMModePicker: View {
                 }
             }
             .padding(Theme.Spacing.component)
-            .background(selected ? Theme.accent.opacity(0.12) : Color.clear, in: shape)
             .compatGlass(interactive: true, in: shape)
             .overlay {
+                // Selected tint sits above the glass face; as a background
+                // under it the glass washed the accent out.
                 if selected {
+                    shape.fill(Theme.accent.opacity(0.12))
                     shape.strokeBorder(Theme.accent.opacity(0.55), lineWidth: 1.5)
                 }
             }
@@ -372,10 +380,11 @@ struct PersonalFMModePicker: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, Theme.Spacing.control)
-            .background(selected ? Theme.accent.opacity(0.12) : Color.clear, in: shape)
             .compatGlass(interactive: true, in: shape)
             .overlay {
+                // Selected tint above the glass, as in primaryCard.
                 if selected {
+                    shape.fill(Theme.accent.opacity(0.12))
                     shape.strokeBorder(Theme.accent.opacity(0.55), lineWidth: 1.5)
                 }
             }

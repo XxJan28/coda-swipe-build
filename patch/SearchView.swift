@@ -403,7 +403,7 @@ struct SearchView: View {
                     searchFocused = false
                 }
                 .buttonStyle(.pressable)
-                .frame(minHeight: 44)
+                .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
                 .accessibilityLabel("取消搜索")
                 .transition(.move(edge: .trailing).combined(with: .opacity))

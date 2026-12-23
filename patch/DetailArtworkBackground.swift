@@ -36,12 +36,35 @@ final class DetailArtworkAssets: @unchecked Sendable {
     /// background preference derived from it) matches the image layer
     /// without saturating the whole layer stack.
     func saturatedBackground(_ saturation: Double) -> Color {
-        guard saturation != 1 else { return background }
+        let components = saturatedComponents(saturation)
+        return Color(.sRGB, red: components.red, green: components.green,
+                     blue: components.blue, opacity: 1)
+    }
+
+    func saturatedComponents(_ saturation: Double) -> (red: Double, green: Double, blue: Double) {
+        Self.saturatedComponents(red: red, green: green, blue: blue, saturation: saturation)
+    }
+
+    static func saturatedComponents(red: Double, green: Double, blue: Double,
+                                    saturation: Double) -> (red: Double, green: Double, blue: Double) {
+        guard saturation != 1 else { return (red, green, blue) }
         let luminance = red * 0.2126 + green * 0.7152 + blue * 0.0722
         func boosted(_ component: Double) -> Double {
             min(max(luminance + (component - luminance) * saturation, 0), 1)
         }
-        return Color(.sRGB, red: boosted(red), green: boosted(green), blue: boosted(blue), opacity: 1)
+        return (boosted(red), boosted(green), boosted(blue))
+    }
+
+    /// The artwork's average color before the provider mixed it toward
+    /// neutral, recovered by inverting that mix. This estimates what the
+    /// blurred layer contributes once composited over the base.
+    var sourceComponents: (red: Double, green: Double, blue: Double) {
+        let weight = isDark ? 0.38 : 0.30
+        let neutral = isDark ? 0.055 * 0.62 : 0.94 * 0.70
+        func recovered(_ component: Double) -> Double {
+            min(max((component - neutral) / weight, 0), 1)
+        }
+        return (recovered(red), recovered(green), recovered(blue))
     }
 }
 
@@ -148,6 +171,78 @@ struct DetailArtworkBackground: ViewModifier {
         enabled && phoneLayout.isEnabled
     }
 
+    /// Richness (artist page): how far the saturation boost goes. Zero at
+    /// saturation 1, so playlist/album pages keep the shared look exactly.
+    private var richness: Double {
+        min(max((saturation - 1) / 1.4, 0), 1)
+    }
+
+    /// Neutral wash over the artwork tint. Richness fades it so the list
+    /// area stays the saturated theme color, but never below the floor:
+    /// that minimum wash is the readability safeguard for list text, and
+    /// only just enough for that — the background stays rich. At
+    /// saturation 1 richness is 0 and the wash is the full shared value.
+    private var wash: Double {
+        max(0.55, 1 - 0.65 * richness)
+    }
+
+    private var blurredOpacity: Double {
+        0.22 + 0.28 * richness
+    }
+
+    /// Foreground scheme for a palette. At saturation 1 this is the
+    /// provider's light/dark verdict, unchanged. With the richness boost
+    /// the verdict no longer describes what is on screen — a saturated
+    /// mid-tone (bright green, vivid magenta) can flip which text color
+    /// reads — so both candidates are scored against the composited
+    /// background (saturated base + blurred layer + floored wash, each
+    /// with its own wash direction) by WCAG contrast from linearized
+    /// relative luminance, and the higher contrast wins.
+    private func resolvedForegroundScheme(for palette: DetailArtworkAssets) -> ColorScheme {
+        guard saturation > 1 else { return palette.isDark ? .dark : .light }
+        let whiteText = contrastRatio(of: compositeComponents(palette, washIsBlack: true),
+                                      againstLuminance: 1)
+        let blackText = contrastRatio(of: compositeComponents(palette, washIsBlack: false),
+                                      againstLuminance: 0)
+        return whiteText >= blackText ? .dark : .light
+    }
+
+    /// Average composited color where the list rows sit (the gradient's
+    /// middle stop): saturated base, the blurred artwork at its layer
+    /// opacity and saturation, then the floored neutral wash.
+    private func compositeComponents(_ palette: DetailArtworkAssets,
+                                     washIsBlack: Bool) -> (red: Double, green: Double, blue: Double) {
+        var components = palette.saturatedComponents(saturation)
+        if palette.blurredImage != nil {
+            let source = palette.sourceComponents
+            let blurred = DetailArtworkAssets.saturatedComponents(
+                red: source.red, green: source.green, blue: source.blue, saturation: saturation)
+            let opacity = blurredOpacity
+            components = (blurred.red * opacity + components.red * (1 - opacity),
+                          blurred.green * opacity + components.green * (1 - opacity),
+                          blurred.blue * opacity + components.blue * (1 - opacity))
+        }
+        let washOpacity = (washIsBlack ? 0.24 : 0.16) * wash
+        let washValue = washIsBlack ? 0.0 : 1.0
+        return (washValue * washOpacity + components.red * (1 - washOpacity),
+                washValue * washOpacity + components.green * (1 - washOpacity),
+                washValue * washOpacity + components.blue * (1 - washOpacity))
+    }
+
+    /// WCAG contrast ratio between an sRGB color and a foreground of the
+    /// given relative luminance (1 for white text, 0 for black).
+    private func contrastRatio(of components: (red: Double, green: Double, blue: Double),
+                               againstLuminance foreground: Double) -> Double {
+        func linearized(_ component: Double) -> Double {
+            component <= 0.04045 ? component / 12.92
+                : pow((component + 0.055) / 1.055, 2.4)
+        }
+        let luminance = linearized(components.red) * 0.2126
+            + linearized(components.green) * 0.7152
+            + linearized(components.blue) * 0.0722
+        return (max(luminance, foreground) + 0.05) / (min(luminance, foreground) + 0.05)
+    }
+
     func body(content: Content) -> some View {
         content
             .background {
@@ -180,8 +275,20 @@ struct DetailArtworkBackground: ViewModifier {
             .modifier(LegacyBarColorScheme(scheme: usesArtworkBackground ? (foregroundScheme ?? systemScheme) : systemScheme))
             #endif
             .task(id: "\(artworkURL ?? ""):\(usesArtworkBackground)") {
-                guard usesArtworkBackground,
-                      let url = artworkURL.flatMap(URL.init(string:)) else { return }
+                guard usesArtworkBackground else { return }
+                guard let url = artworkURL.flatMap(URL.init(string:)) else {
+                    // Artwork cleared: drop the previous background and its
+                    // foreground scheme instead of leaving them behind.
+                    guard assets != nil || foregroundScheme != nil else { return }
+                    let animation: Animation? = reduceMotion ? nil
+                        : .timingCurve(0.25, 0, 0.2, 1, duration: 0.4)
+                    withAnimation(animation) {
+                        assets = nil
+                        foregroundScheme = nil
+                        backgroundID += 1
+                    }
+                    return
+                }
                 let provider = DetailArtworkProvider.shared
                 let cached = await provider.cachedAssets(for: url)
                 let loaded: DetailArtworkAssets?
@@ -200,27 +307,29 @@ struct DetailArtworkBackground: ViewModifier {
                 withAnimation(animation) {
                     assets = loaded
                     backgroundID += 1
-                    foregroundScheme = loaded.isDark ? .dark : .light
+                    foregroundScheme = resolvedForegroundScheme(for: loaded)
                 }
             }
     }
 
     private func artworkLayer(_ palette: DetailArtworkAssets, size: CGSize) -> some View {
         // Richness (artist page): the blurred artwork shows through more and
-        // the neutral wash fades, so the list area stays the same saturated
-        // theme color as the header instead of washing out to white/gray.
-        let richness = min(max((saturation - 1) / 1.4, 0), 1)
-        let wash = 1 - 0.65 * richness
+        // the neutral wash fades (to its floor), so the list area stays the
+        // same saturated theme color as the header instead of washing out
+        // to white/gray. The wash direction follows the resolved foreground
+        // scheme — black wash under white text, white wash under black —
+        // which at saturation 1 is the provider's verdict as before.
+        let washIsBlack = resolvedForegroundScheme(for: palette) == .dark
         return ZStack {
             palette.saturatedBackground(saturation)
             if let image = palette.blurredImage {
                 Image(decorative: image, scale: 1)
                     .resizable().scaledToFill()
                     .frame(width: size.width, height: size.height)
-                    .opacity(0.22 + 0.28 * richness)
+                    .opacity(blurredOpacity)
                     .saturation(saturation)
             }
-            LinearGradient(colors: palette.isDark
+            LinearGradient(colors: washIsBlack
                 ? [.black.opacity(0.08 * wash), .black.opacity(0.24 * wash), .black.opacity(0.40 * wash)]
                 : [.white.opacity(0.06 * wash), .white.opacity(0.16 * wash), .white.opacity(0.30 * wash)],
                 startPoint: .top, endPoint: .bottom)
