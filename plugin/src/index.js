@@ -1637,7 +1637,10 @@ module.exports.activate = function (coda) {
           try {
             const data = songs((await eapi('/v1/radio/get', payload)).data);
             if (data.length) return data;
-          } catch (_) { /* fall through to default FM */ }
+            coda.log.warn('personal FM mode returned no songs, falling back to default', mode);
+          } catch (error) {
+            coda.log.warn('personal FM mode request failed, falling back to default', mode, error && error.message);
+          }
           return songs((await eapi('/v1/radio/get', {})).data);
         },
         async getRecommendedCollections(limit) {

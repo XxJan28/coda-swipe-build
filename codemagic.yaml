@@ -50,6 +50,8 @@ workflows:
           cp patch/ArtworkPalette.swift coda/Sources/Coda/DesignSystem/ArtworkPalette.swift
           cp patch/NowPlayingArtworkStore.swift coda/Sources/Coda/Features/Shared/NowPlayingArtworkStore.swift
           cp patch/PanelRefresh.swift coda/Sources/Coda/Features/Shared/PanelRefresh.swift
+          cp patch/NowPlayingPresentation.swift coda/Sources/Coda/Features/Player/NowPlayingPresentation.swift
+          cp patch/SearchView.swift coda/Sources/Coda/Features/Pages/SearchView.swift
       - name: Build unsigned iOS IPA
         script: |
           set -e
