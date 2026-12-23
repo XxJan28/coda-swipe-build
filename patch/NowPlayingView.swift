@@ -1755,7 +1755,12 @@ struct NowPlayingTrackMoreMenu: View {
     @ViewBuilder
     private var fmModeMenu: some View {
         if player.isFMMode {
-            Button { showFMModePicker = true } label: {
+            Button {
+                #if os(macOS)
+                showsMorePopover = false
+                #endif
+                showFMModePicker = true
+            } label: {
                 Label("私人漫游模式 · \(player.fmMode.name)",
                       systemImage: player.fmMode.systemImage)
             }
