@@ -62,9 +62,13 @@ workflows:
             -derivedDataPath /tmp/ios-dd \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
             MARKETING_VERSION="0.1.7" CURRENT_PROJECT_VERSION="999" \
+            INFOPLIST_KEY_CFBundleDisplayName="Ruby" \
+            INFOPLIST_KEY_CFBundleName="Ruby" \
             build
           APP="/tmp/ios-dd/Build/Products/Release-iphoneos/CodaIOS.app"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleName' "$APP/Info.plist"
           mkdir -p /tmp/payload/Payload "$CM_BUILD_DIR/dist"
           cp -R "$APP" /tmp/payload/Payload/
           (cd /tmp/payload && zip -qry "$CM_BUILD_DIR/dist/Coda-swipe.ipa" Payload)
