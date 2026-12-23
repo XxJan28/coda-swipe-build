@@ -155,23 +155,8 @@ private struct AggregateFeatureCard: View, Equatable {
             Button("播放", systemImage: "play.fill", action: play)
             // The FM card tap starts playback directly; long-press is the
             // home-side way to pick a roaming mode before it starts.
-            if case .fm = feature.action {
-                Menu("漫游模式", systemImage: "wave.3.right") {
-                    ForEach(PersonalFMMode.primary) { mode in
-                        Button(mode.name, systemImage: mode.systemImage) {
-                            player.setFMMode(mode)
-                            play()
-                        }
-                    }
-                    Menu("场景模式", systemImage: "sparkles") {
-                        ForEach(PersonalFMMode.scenes) { mode in
-                            Button(mode.name, systemImage: mode.systemImage) {
-                                player.setFMMode(mode)
-                                play()
-                            }
-                        }
-                    }
-                }
+            if case .fm(let provider) = feature.action {
+                AggregateFMModeMenu(provider: provider, play: play)
             }
         }
         .accessibilityAction(named: "播放", play)
@@ -220,6 +205,52 @@ private struct AggregateFeatureCard: View, Equatable {
                 player.play(context: .playlist(id: id, name: feature.headline))
             }
         }
+    }
+}
+
+/// The FM card's long-press mode menu. A separate view observing the player:
+/// the card itself is `Equatable` on its feature alone, so a menu built
+/// inline would never refresh its checkmark when the mode changes elsewhere.
+private struct AggregateFMModeMenu: View {
+    let provider: MusicProvider
+    let play: () -> Void
+    @ObservedObject private var player = PlayerService.shared
+
+    var body: some View {
+        Menu("漫游模式", systemImage: "wave.3.right") {
+            ForEach(PersonalFMMode.primary) { mode in
+                modeButton(mode)
+            }
+            Menu("场景模式", systemImage: "sparkles") {
+                ForEach(PersonalFMMode.scenes) { mode in
+                    modeButton(mode)
+                }
+            }
+        }
+    }
+
+    private func modeButton(_ mode: PersonalFMMode) -> some View {
+        let selected = player.fmMode == mode
+        return Button {
+            pick(mode)
+        } label: {
+            Label(mode.name, systemImage: selected ? "checkmark" : mode.systemImage)
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func pick(_ mode: PersonalFMMode) {
+        // Match the mode picker: while this platform's FM is already the
+        // active feed — playing or paused — picking a mode only switches
+        // what plays after the current song (`setFMMode` keeps it and warms
+        // the new queue). Calling `play()` here would reach `startFM`,
+        // whose guard lets a paused feed through and restarts it from
+        // scratch, discarding the paused song. Only start playback when
+        // this card's FM is not already roaming.
+        let alreadyRoaming = player.isFMMode
+            && MusicProviderContext.shared.fmProvider == provider
+        player.setFMMode(mode)
+        if !alreadyRoaming { play() }
     }
 }
 

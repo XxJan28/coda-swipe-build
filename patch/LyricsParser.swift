@@ -242,17 +242,25 @@ enum LyricsParser {
         var result = parsed
         for index in result.lines.indices where result.lines[index].words?.isEmpty != false {
             let line = result.lines[index]
+            guard line.time.isFinite else { continue }
             let characters = Array(line.text)
             let weights = characters.map(estimatedWeight)
             let total = weights.reduce(0, +)
-            guard characters.filter({ !$0.isWhitespace }).count > 1, total > 0 else { continue }
-            let gap = index + 1 < result.lines.count
-                ? result.lines[index + 1].time - line.time : .infinity
+            // A single sung character still gets its own timed entry;
+            // without one it could never wipe or glow.
+            guard characters.contains(where: { !$0.isWhitespace }),
+                  total.isFinite, total > 0 else { continue }
+            // Boundary is the next strictly later finite timestamp:
+            // duplicate or out-of-order stamps must not make the span
+            // negative, zero, or spill past the line that follows them.
+            let boundary = result.lines[(index + 1)...]
+                .first { $0.time.isFinite && $0.time > line.time }?.time
+            let gap = boundary.map { $0 - line.time } ?? .infinity
             // Sung span: the line's own pace, never spilling into the next
             // line or dragging through a long instrumental gap.
             let pace = min(max(total * 0.30, 1.6), 9)
-            let span = min(gap > 0 ? gap * 0.95 : .infinity, pace)
-            guard span > 0.3 else { continue }
+            let span = min(gap * 0.95, pace)
+            guard span.isFinite, span > 0 else { continue }
             var cursor = line.time
             result.lines[index].words = zip(characters, weights).map { character, weight in
                 let duration = span * weight / total

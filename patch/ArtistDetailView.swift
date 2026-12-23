@@ -1,4 +1,9 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
 
 struct ArtistDetailView: View {
     let artistID: Int
@@ -17,6 +22,9 @@ struct ArtistDetailView: View {
     @State private var refreshGate = PanelRefreshGate()
     @State private var authentication: String?
     @State private var showsArtistInfo = false
+    @State private var latestReleasePlayTask: Task<Void, Never>?
+    @State private var latestReleasePlayToken: UUID?
+    @State private var isLoadingLatestRelease = false
 
     private let player = PlayerService.shared
     @Environment(\.openDestination) private var openDestination
@@ -221,9 +229,10 @@ struct ArtistDetailView: View {
     }
 
     private var latestAlbum: AlbumSummary? {
+        // No valid publish time means we cannot tell which release is the
+        // latest, so show no card rather than guessing the first item.
         albumPages.items.filter { $0.publishTime > 0 }
             .max { $0.publishTime < $1.publishTime }
-            ?? albumPages.items.first
     }
 
     /// Apple Music-style immersive phone header: full-bleed artist photo with
@@ -242,7 +251,7 @@ struct ArtistDetailView: View {
         ZStack {
             HStack(spacing: Theme.Spacing.control) {
                 Button { showsArtistInfo = true } label: {
-                    Image(systemName: "info")
+                    Image(systemName: Self.infoSymbolName)
                         .font(.title3.weight(.semibold))
                         .frame(width: 48, height: 48)
                         .compatGlass(interactive: true, in: Circle())
@@ -286,6 +295,18 @@ struct ArtistDetailView: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(.primary)
+    }
+
+    /// "info" is not present on every supported OS (notably iOS 16), where
+    /// SwiftUI would render an empty image; fall back to "info.circle".
+    private static var infoSymbolName: String {
+        #if os(iOS)
+        UIImage(systemName: "info") != nil ? "info" : "info.circle"
+        #elseif os(macOS)
+        NSImage(systemSymbolName: "info", accessibilityDescription: nil) != nil ? "info" : "info.circle"
+        #else
+        "info.circle"
+        #endif
     }
 
     private func artistInfoSheet(_ artist: ArtistSummary) -> some View {
@@ -347,26 +368,69 @@ struct ArtistDetailView: View {
             }
             .buttonStyle(.plain)
             Button {
-                Task {
-                    if let detail = try? await MusicLibrary.album(id: album.id), !detail.songs.isEmpty {
-                        player.play(tracks: detail.songs, source: .album(album.id),
-                                    context: .album(id: album.id, name: album.name))
+                playLatestRelease(album)
+            } label: {
+                Group {
+                    if isLoadingLatestRelease {
+                        ProgressView()
+                    } else {
+                        Image(systemName: "play.fill")
+                            .font(.body.weight(.bold))
                     }
                 }
-            } label: {
-                Image(systemName: "play.fill")
-                    .font(.body.weight(.bold))
-                    .frame(width: 44, height: 44)
-                    .compatGlass(interactive: true, in: Circle())
-                    .contentShape(Circle())
+                .frame(width: 44, height: 44)
+                .compatGlass(interactive: true, in: Circle())
+                .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("播放最新发行")
+            .disabled(isLoadingLatestRelease)
+            .accessibilityLabel("播放最新发行《\(album.name)》")
         }
         .padding(Theme.Spacing.control)
         .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: Theme.Radius.large, style: .continuous))
         .padding(.horizontal, layout.contentInset)
         .aboveHorizontalScroller()
+        .onChange(of: album.id) { _ in cancelLatestReleasePlay() }
+        .onDisappear { cancelLatestReleasePlay() }
+    }
+
+    private func playLatestRelease(_ album: AlbumSummary) {
+        guard !isLoadingLatestRelease else { return }
+        isLoadingLatestRelease = true
+        let token = UUID()
+        latestReleasePlayToken = token
+        latestReleasePlayTask = Task { @MainActor in
+            defer {
+                // Only the current attempt may clear the shared state; a
+                // cancelled/superseded task must not re-enable the button
+                // while its replacement is still loading.
+                if latestReleasePlayToken == token {
+                    latestReleasePlayToken = nil
+                    latestReleasePlayTask = nil
+                    isLoadingLatestRelease = false
+                }
+            }
+            do {
+                let detail = try await MusicLibrary.album(id: album.id)
+                guard !Task.isCancelled else { return }
+                guard !detail.songs.isEmpty else {
+                    ToastCenter.shared.show(String(localized: "《\(album.name)》暂无可播放歌曲"))
+                    return
+                }
+                player.play(tracks: detail.songs, source: .album(album.id),
+                            context: .album(id: album.id, name: album.name))
+            } catch {
+                guard !Task.isCancelled else { return }
+                ToastCenter.shared.show(error.localizedDescription)
+            }
+        }
+    }
+
+    private func cancelLatestReleasePlay() {
+        latestReleasePlayTask?.cancel()
+        latestReleasePlayTask = nil
+        latestReleasePlayToken = nil
+        isLoadingLatestRelease = false
     }
 
     /// Phone hot songs as a vertical ranked list (top 5); the section header
@@ -608,6 +672,9 @@ private struct ArtistImmersiveHero: View {
     let artist: ArtistSummary
     let catalogText: String
 
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @ScaledMetric(relativeTo: .largeTitle) private var artistNameSize: CGFloat = 40
+
     var body: some View {
         GeometryReader { geometry in
             ZStack(alignment: .bottomLeading) {
@@ -626,19 +693,22 @@ private struct ArtistImmersiveHero: View {
                         .init(color: .clear, location: 1),
                     ], startPoint: .top, endPoint: .bottom)
                 }
+                .accessibilityHidden(true)
                 // Scrim: darkens the top under the navigation bar and the
                 // bottom behind the name, whatever the photo's brightness.
                 LinearGradient(stops: [
                     .init(color: .black.opacity(0.28), location: 0),
                     .init(color: .clear, location: 0.30),
                     .init(color: .clear, location: 0.52),
-                    .init(color: .black.opacity(0.62), location: 1),
+                    .init(color: .black.opacity(0.55), location: 0.72),
+                    .init(color: .black.opacity(0.78), location: 1),
                 ], startPoint: .top, endPoint: .bottom)
                 .allowsHitTesting(false)
+                .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
                     Text(artist.name)
-                        .font(.system(size: 40, weight: .bold))
+                        .font(.system(size: min(artistNameSize, 56), weight: .bold))
                         .lineLimit(2)
                         .minimumScaleFactor(0.7)
                         .shadow(color: .black.opacity(0.35), radius: 8, y: 2)
@@ -659,7 +729,7 @@ private struct ArtistImmersiveHero: View {
                 .padding(.bottom, Theme.Spacing.component)
             }
         }
-        .frame(height: 460)
+        .frame(height: verticalSizeClass == .compact ? 300 : 460)
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("artistImmersiveHero")

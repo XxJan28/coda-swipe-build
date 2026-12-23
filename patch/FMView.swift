@@ -6,6 +6,7 @@ struct FMView: View {
     @EnvironmentObject private var account: AccountStore
     @Environment(\.openLogin) private var openLogin
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var phoneLayout = PhonePageLayout()
     private var isPhone: Bool { phoneLayout.isEnabled }
@@ -94,8 +95,9 @@ struct FMView: View {
                             )
                     }
                 }
-                .scaleEffect(player.isPlaying && player.isFMMode ? 1 : 0.94)
-                .animation(AppAnimation.bouncy, value: player.isPlaying && player.isFMMode)
+                .scaleEffect(reduceMotion || (player.isPlaying && player.isFMMode) ? 1 : 0.94)
+                .animation(reduceMotion ? nil : AppAnimation.bouncy,
+                           value: player.isPlaying && player.isFMMode)
 
                 VStack(spacing: Theme.Spacing.small) {
                     HStack(spacing: Theme.Spacing.small) {
@@ -148,8 +150,10 @@ struct FMView: View {
                     .foregroundStyle(.secondary)
                     .frame(width: 48, height: 48)
                     .background(.primary.opacity(0.06), in: Circle())
+                    .contentShape(Circle())
             }
             .buttonStyle(.pressable)
+            .accessibilityLabel("不喜欢，换一首")
             .help("不喜欢，换一首")
 
             Button {
@@ -169,8 +173,10 @@ struct FMView: View {
                             .modifier(PlayerSymbolTransition(symbol: player.isPlaying ? "pause.fill" : "play.fill"))
                     }
                 }
+                .contentShape(Circle())
             }
             .buttonStyle(.pressable)
+            .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
 
             Button {
                 player.fmNext()
@@ -180,8 +186,10 @@ struct FMView: View {
                     .foregroundStyle(.secondary)
                     .frame(width: 48, height: 48)
                     .background(.primary.opacity(0.06), in: Circle())
+                    .contentShape(Circle())
             }
             .buttonStyle(.pressable)
+            .accessibilityLabel("下一首")
             .help("下一首")
 
             if let track {
@@ -230,9 +238,8 @@ struct PersonalFMModeCapsule: View {
                     .foregroundStyle(.secondary)
             }
             .padding(.horizontal, Theme.Spacing.component)
-            .padding(.vertical, Theme.Spacing.small)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay { Capsule().strokeBorder(.primary.opacity(0.12), lineWidth: 0.5) }
+            .frame(minHeight: 44)
+            .modifier(FloatingGlassSurface(shape: Capsule(), interactive: true))
             .contentShape(Capsule())
         }
         .buttonStyle(.pressable)

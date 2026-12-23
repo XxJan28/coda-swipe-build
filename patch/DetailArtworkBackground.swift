@@ -30,6 +30,19 @@ final class DetailArtworkAssets: @unchecked Sendable {
     }
 
     var background: Color { Color(.sRGB, red: red, green: green, blue: blue, opacity: 1) }
+
+    /// The base color with the same saturation boost the blurred artwork
+    /// layer gets, computed in sRGB so the solid base (and the page
+    /// background preference derived from it) matches the image layer
+    /// without saturating the whole layer stack.
+    func saturatedBackground(_ saturation: Double) -> Color {
+        guard saturation != 1 else { return background }
+        let luminance = red * 0.2126 + green * 0.7152 + blue * 0.0722
+        func boosted(_ component: Double) -> Double {
+            min(max(luminance + (component - luminance) * saturation, 0), 1)
+        }
+        return Color(.sRGB, red: boosted(red), green: boosted(green), blue: boosted(blue), opacity: 1)
+    }
 }
 
 actor DetailArtworkProvider {
@@ -158,7 +171,7 @@ struct DetailArtworkBackground: ViewModifier {
                 }
             }
             .preference(key: AppPageBackgroundKey.self,
-                        value: usesArtworkBackground ? palette.background : nil)
+                        value: usesArtworkBackground ? palette.saturatedBackground(saturation) : nil)
             .environment(\.colorScheme, usesArtworkBackground ? (foregroundScheme ?? systemScheme) : systemScheme)
             #if os(iOS)
             .modifier(LegacyBarColorScheme(scheme: usesArtworkBackground ? (foregroundScheme ?? systemScheme) : systemScheme))
@@ -178,13 +191,12 @@ struct DetailArtworkBackground: ViewModifier {
                     // Gentle onset followed by a longer settling phase, without
                     // the pronounced middle acceleration of the standard easeInOut.
                     ? nil : .timingCurve(0.25, 0, 0.2, 1, duration: duration)
+                // Flip the foreground scheme in the same animation as the
+                // background dissolve so text colors cross-fade with the
+                // backdrop instead of snapping ahead of it.
                 withAnimation(animation) {
                     assets = loaded
                     backgroundID += 1
-                }
-                var transaction = Transaction(animation: nil)
-                transaction.disablesAnimations = true
-                withTransaction(transaction) {
                     foregroundScheme = loaded.isDark ? .dark : .light
                 }
             }
@@ -192,12 +204,13 @@ struct DetailArtworkBackground: ViewModifier {
 
     private func artworkLayer(_ palette: DetailArtworkAssets, size: CGSize) -> some View {
         ZStack {
-            palette.background
+            palette.saturatedBackground(saturation)
             if let image = palette.blurredImage {
                 Image(decorative: image, scale: 1)
                     .resizable().scaledToFill()
                     .frame(width: size.width, height: size.height)
                     .opacity(0.22)
+                    .saturation(saturation)
             }
             LinearGradient(colors: palette.isDark
                 ? [.black.opacity(0.08), .black.opacity(0.24), .black.opacity(0.40)]
@@ -206,7 +219,6 @@ struct DetailArtworkBackground: ViewModifier {
         }
         .frame(width: size.width, height: size.height)
         .clipped()
-        .saturation(saturation)
     }
 }
 
