@@ -324,18 +324,19 @@ struct ArtistDetailView: View {
     /// Share button mirroring the system back button: same-size circular
     /// glass, white icon, aligned in the navigation bar. Shares the name,
     /// avatar image and, when known, the real homepage link.
+    ///
+    /// On iOS 26 the toolbar already wraps items in its own Liquid Glass
+    /// background (exactly like the back button), so the label is the bare
+    /// icon — adding `compatGlass` there stacked a second glass circle
+    /// inside the system's. Older systems have no toolbar glass, so they
+    /// keep the explicit 44pt glass circle.
     @ViewBuilder
     private func artistShareButton(_ artist: ArtistSummary) -> some View {
         #if os(iOS)
         Button {
             presentArtistShare(artist)
         } label: {
-            Image(systemName: "square.and.arrow.up")
-                .font(.body.weight(.semibold))
-                .foregroundStyle(.white)
-                .frame(width: 44, height: 44)
-                .compatGlass(interactive: true, in: Circle())
-                .contentShape(Circle())
+            artistShareIcon
         }
         .buttonStyle(.plain)
         .accessibilityLabel("分享歌手")
@@ -349,6 +350,32 @@ struct ArtistDetailView: View {
     }
 
     #if os(iOS)
+    @ViewBuilder
+    private var artistShareIcon: some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            // Bare icon: the toolbar's own glass circle is the background,
+            // sized by the system to match the back button.
+            Image(systemName: "square.and.arrow.up")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(.white)
+        } else {
+            legacyArtistShareIcon
+        }
+        #else
+        legacyArtistShareIcon
+        #endif
+    }
+
+    private var legacyArtistShareIcon: some View {
+        Image(systemName: "square.and.arrow.up")
+            .font(.body.weight(.semibold))
+            .foregroundStyle(.white)
+            .frame(width: 44, height: 44)
+            .compatGlass(interactive: true, in: Circle())
+            .contentShape(Circle())
+    }
+
     private func presentArtistShare(_ artist: ArtistSummary) {
         Task { @MainActor in
             var items: [Any] = [artist.name]
