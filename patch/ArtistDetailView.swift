@@ -83,7 +83,7 @@ struct ArtistDetailView: View {
                 }
             }
         }
-        .modifier(DetailArtworkBackground(artworkURL: artist?.picUrl, saturation: usesPhoneHeader ? 1.35 : 1, immersiveDark: usesPhoneHeader))
+        .modifier(DetailArtworkBackground(artworkURL: artist?.picUrl, immersiveDark: usesPhoneHeader, saturation: usesPhoneHeader ? 1.35 : 1))
         .loadingCrossfade(artist == nil && isLoading)
         .musicLibraryNavigationTitle(artist?.name ?? String(localized: "歌手"), enabled: true)
         #if os(iOS)
