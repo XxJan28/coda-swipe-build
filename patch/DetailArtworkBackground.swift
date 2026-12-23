@@ -206,18 +206,23 @@ struct DetailArtworkBackground: ViewModifier {
     }
 
     private func artworkLayer(_ palette: DetailArtworkAssets, size: CGSize) -> some View {
-        ZStack {
+        // Richness (artist page): the blurred artwork shows through more and
+        // the neutral wash fades, so the list area stays the same saturated
+        // theme color as the header instead of washing out to white/gray.
+        let richness = min(max((saturation - 1) / 1.4, 0), 1)
+        let wash = 1 - 0.65 * richness
+        return ZStack {
             palette.saturatedBackground(saturation)
             if let image = palette.blurredImage {
                 Image(decorative: image, scale: 1)
                     .resizable().scaledToFill()
                     .frame(width: size.width, height: size.height)
-                    .opacity(0.22)
+                    .opacity(0.22 + 0.28 * richness)
                     .saturation(saturation)
             }
             LinearGradient(colors: palette.isDark
-                ? [.black.opacity(0.08), .black.opacity(0.24), .black.opacity(0.40)]
-                : [.white.opacity(0.06), .white.opacity(0.16), .white.opacity(0.30)],
+                ? [.black.opacity(0.08 * wash), .black.opacity(0.24 * wash), .black.opacity(0.40 * wash)]
+                : [.white.opacity(0.06 * wash), .white.opacity(0.16 * wash), .white.opacity(0.30 * wash)],
                 startPoint: .top, endPoint: .bottom)
         }
         .frame(width: size.width, height: size.height)
