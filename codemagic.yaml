@@ -23,6 +23,12 @@ workflows:
           cp patch/AudioSourceResolver.swift coda/Sources/Coda/Core/Player/AudioSources/AudioSourceResolver.swift
           cp patch/AudioSourceMatching.swift coda/Sources/Coda/Core/Player/AudioSources/AudioSourceMatching.swift
           cp patch/CustomAudioSource.swift coda/Sources/Coda/Core/Player/AudioSources/CustomSource/CustomAudioSource.swift
+          cp patch/PersonalFMMode.swift coda/Sources/Coda/Core/API/Shared/Platform/Models/PersonalFMMode.swift
+          cp patch/PlatformCapabilities.swift coda/Sources/Coda/Core/API/Shared/Platform/PlatformCapabilities.swift
+          cp patch/MusicLibrary+Routing.swift coda/Sources/Coda/Core/API/Shared/Platform/MusicLibrary+Routing.swift
+          cp patch/ScriptPlatform+Capabilities.swift coda/Sources/Coda/Core/Plugins/ScriptPlatform+Capabilities.swift
+          cp patch/PlaybackQueuePlan.swift coda/Sources/Coda/Core/Player/PlaybackQueuePlan.swift
+          cp patch/FMView.swift coda/Sources/Coda/Features/Pages/FMView.swift
       - name: Build unsigned iOS IPA
         script: |
           set -e

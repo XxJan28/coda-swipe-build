@@ -247,6 +247,12 @@ final class PlayerService: ObservableObject {
     @Published private(set) var isFMMode = false
     /// The QQ listening mode FM is playing; nil is the regular FM feed.
     @Published private(set) var qqFMSceneID: String?
+    /// The 私人漫游 listening mode (默认/熟悉/探索 or a scene), remembered
+    /// across launches; every FM refill asks the platform for this mode.
+    @Published private(set) var fmMode: PersonalFMMode =
+        PersonalFMMode.mode(id: UserDefaults.standard.string(forKey: "settings.fmMode")) {
+        didSet { UserDefaults.standard.set(fmMode.id, forKey: "settings.fmMode") }
+    }
     @Published private(set) var fmUpcoming: [Track] = []
     /// Where playback was most recently started from, newest first —
     /// surfaced as "Recently Played" in the Dock menu.
@@ -1426,6 +1432,30 @@ final class PlayerService: ObservableObject {
         Task { await fmAdvance() }
     }
 
+    /// Switches the 私人漫游 listening mode. The current song keeps playing;
+    /// the queued-up songs are dropped (like a QQ scene switch) so everything
+    /// after it comes from the new mode.
+    func setFMMode(_ mode: PersonalFMMode) {
+        guard mode != fmMode else { return }
+        fmMode = mode
+        guard isFMMode else { return }
+        fmUpcoming = []
+        if fmLoadID != nil || currentTrack == nil {
+            // A refill for the old mode is in flight (or nothing is playing to
+            // carry over): abandon it and load the new mode right away.
+            fmLoadID = nil
+            Task { await fmAdvance() }
+        } else {
+            // Warm the queue in the new mode while the current song plays, so
+            // the hand-over does not stall on a refill.
+            Task {
+                guard let more = try? await MusicLibrary.personalFM(mode: mode),
+                      isFMMode, fmMode == mode, fmUpcoming.isEmpty else { return }
+                fmUpcoming.append(contentsOf: more)
+            }
+        }
+    }
+
     func fmNext() {
         guard isFMMode else { return }
         Task { await fmAdvance() }
@@ -1445,11 +1475,16 @@ final class PlayerService: ObservableObject {
             advanceOffline()
             return
         }
+        let mode = fmMode
         if fmUpcoming.isEmpty {
             pause()
             let requestID = UUID()
             fmLoadID = requestID
-            let refill = await PersonalFMRefill.load { self.fmLoadID == requestID }
+            // A mode switch mid-refill supersedes it: `setFMMode` clears
+            // `fmLoadID` and advances again in the new mode.
+            let refill = await PersonalFMRefill.load(mode: mode) {
+                self.fmLoadID == requestID && self.fmMode == mode
+            }
             if refill == .superseded { return }
             if case .loaded(let tracks) = refill { fmUpcoming = tracks }
             fmLoadID = nil
@@ -1460,8 +1495,8 @@ final class PlayerService: ObservableObject {
         startPlaying(track)
         if fmUpcoming.isEmpty {
             let generation = resolveGeneration
-            if let more = try? await MusicLibrary.personalFM(),
-               isFMMode, fmLoadID == nil, generation == resolveGeneration {
+            if let more = try? await MusicLibrary.personalFM(mode: mode),
+               isFMMode, fmMode == mode, fmLoadID == nil, generation == resolveGeneration {
                 fmUpcoming.append(contentsOf: more)
             }
         }
