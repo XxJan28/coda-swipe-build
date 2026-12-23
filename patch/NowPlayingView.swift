@@ -81,48 +81,10 @@ struct NowPlayingView: View {
     @State private var iPadPanel: IPadPanel = .lyrics
     @State private var iPadComments: SongCommentsStore?
     @State private var playlistTrack: Track?
-    @State private var showFMModePicker = false
-
-    /// Height the FM capsule needs below the top edge, gap included:
-    /// 6pt top padding + 44pt capsule + 6pt gap. On macOS the capsule sits
-    /// below the desktop handle (8pt inset + 24pt handle frame + 6pt gap),
-    /// so it needs 38 + 44 + 6.
-    private var fmCapsuleBottomInset: CGFloat {
-        #if os(macOS)
-        88
-        #else
-        56
-        #endif
-    }
-
-    /// Extra top space the layout must give up so the FM capsule never
-    /// covers the header or steals its taps. Each layout already pads its
-    /// content down from the top (portrait 34/64, split 45, Mac compact 34);
-    /// only the shortfall against `fmCapsuleBottomInset` is reserved, by
-    /// handing the layout a shorter size and padding it down by the same
-    /// amount. The reserve stays while the capsule auto-hides with the
-    /// controls, so the layout does not jump every idle timeout.
-    private func fmCapsuleReserve(size: CGSize) -> CGFloat {
-        guard player.isFMMode else { return 0 }
-        let existingTopInset: CGFloat
-        #if os(iOS)
-        if usesPortraitLayout(size: size) {
-            existingTopInset = UIDevice.current.userInterfaceIdiom == .pad ? 64 : 34
-        } else {
-            // Phone landscape and iPad split both start at split `top` (45).
-            existingTopInset = 45
-        }
-        #else
-        existingTopInset = size.width < WindowLayout.singleColumnPlayerWidth ? 34 : 45
-        #endif
-        return max(0, fmCapsuleBottomInset - existingTopInset)
-    }
 
     var body: some View {
         GeometryReader { geo in
-            let fmReserve = fmCapsuleReserve(size: geo.size)
-            let layoutSize = CGSize(width: geo.size.width,
-                                    height: max(0, geo.size.height - fmReserve))
+            let layoutSize = geo.size
             ZStack {
                 #if os(iOS)
                 NowPlayingTouchShield()
@@ -145,50 +107,7 @@ struct NowPlayingView: View {
                     }
                     #endif
                 }
-                .padding(.top, fmReserve)
 
-            }
-            // FM mode entry: the home FM card starts playback directly and
-            // never shows the FM page, so the picker must be reachable from
-            // here while roaming. The capsule floats in the top space
-            // `fmCapsuleReserve` holds open for it (overlay, not a full-size
-            // frame, so the empty area around it never blocks lyric touches),
-            // and it fades with the auto-hiding controls where those exist.
-            .overlay(alignment: .top) {
-                if player.isFMMode {
-                    #if os(iOS)
-                    // iPad split controls never auto-hide, and the collapsed
-                    // flag may be stale from portrait; only bind where the
-                    // 3s idle hide actually runs (portrait, iPhone landscape).
-                    let capsuleCollapsed = portraitControlsCollapsed
-                        && (usesPortraitLayout(size: geo.size)
-                            || UIDevice.current.userInterfaceIdiom == .phone)
-                    #else
-                    let capsuleCollapsed = false
-                    #endif
-                    PersonalFMModeCapsule { showFMModePicker = true }
-                        #if os(macOS)
-                        // Below the desktop handle, which keeps the top center.
-                        .padding(.top, 38)
-                        #else
-                        .padding(.top, 6)
-                        #endif
-                        .opacity(capsuleCollapsed ? 0 : 1)
-                        .allowsHitTesting(!capsuleCollapsed)
-                        .accessibilityHidden(capsuleCollapsed)
-                        .animation(reducePlayerMotion ? nil : .easeInOut(duration: 0.24),
-                                   value: capsuleCollapsed)
-                        .transition(.opacity)
-                }
-            }
-            .animation(reducePlayerMotion ? nil : .easeInOut(duration: 0.2), value: player.isFMMode)
-            #if os(iOS)
-            // Opening or closing the picker counts as activity, so the
-            // capsule and controls are still up when the sheet goes away.
-            .onChange(of: showFMModePicker) { _ in registerPortraitControlsActivity() }
-            #endif
-            .sheet(isPresented: $showFMModePicker) {
-                PersonalFMModePicker()
             }
             // Pin to the screen width so an intrinsically-wide child can never
             // stretch the ZStack and push the corner overlays off-screen.
@@ -1761,6 +1680,7 @@ struct NowPlayingTrackMoreMenu: View {
 
     @ViewBuilder
     private var portraitMenuContents: some View {
+        fmModeMenu
         if showsPlaybackControls {
             playbackControls
             Divider()
@@ -1794,6 +1714,7 @@ struct NowPlayingTrackMoreMenu: View {
 
     @ViewBuilder
     private var standardMenuContents: some View {
+        fmModeMenu
         if showsPlaybackControls {
             playbackControls
             Divider()
@@ -1821,6 +1742,43 @@ struct NowPlayingTrackMoreMenu: View {
 
         Divider()
         TrackDownloadActions(track: track, showsIcons: true)
+    }
+
+    /// 私人漫游模式入口 lives in the 「…」 menu while roaming (the home FM
+    /// card starts playback directly, so the FM page picker alone is not
+    /// reachable). Selecting a mode switches straight to its first song.
+    @ViewBuilder
+    private var fmModeMenu: some View {
+        if player.isFMMode {
+            Menu {
+                ForEach(PersonalFMMode.primary) { mode in
+                    fmModeButton(mode)
+                }
+                Menu {
+                    ForEach(PersonalFMMode.scenes) { mode in
+                        fmModeButton(mode)
+                    }
+                } label: {
+                    Label("场景模式", systemImage: "square.grid.2x2")
+                }
+            } label: {
+                Label("私人漫游模式 · \(player.fmMode.name)",
+                      systemImage: player.fmMode.systemImage)
+            }
+            Divider()
+        }
+    }
+
+    private func fmModeButton(_ mode: PersonalFMMode) -> some View {
+        Button {
+            player.setFMMode(mode)
+            #if os(macOS)
+            showsMorePopover = false
+            #endif
+        } label: {
+            Label(mode.name,
+                  systemImage: player.fmMode == mode ? "checkmark" : mode.systemImage)
+        }
     }
 
     @ViewBuilder
