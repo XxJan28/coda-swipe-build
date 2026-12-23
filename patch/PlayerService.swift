@@ -2240,7 +2240,7 @@ final class PlayerService: ObservableObject {
     }
 
     private func displayLyrics(_ response: LyricResponse) {
-        lyrics = LyricsParser.parse(response, track: currentTrack)
+        lyrics = LyricsParser.withEstimatedWordTiming(LyricsParser.parse(response, track: currentTrack))
     }
 
     func selectLyricsSource(_ source: LyricsSource) async {
