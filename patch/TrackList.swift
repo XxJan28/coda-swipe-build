@@ -98,6 +98,11 @@ struct TrackRow: View {
     var showsDuration = true
     var showsTrailingActions = true
     var showsAlbumSubtitle = false
+    /// Subtitle is the album name alone (artist page, Apple Music style).
+    var albumOnlySubtitle = false
+    /// Trailing "…" menu with the row's context actions, instead of the
+    /// like/duration cluster.
+    var showsMoreButton = false
     var playability: TrackPlayability = .playable
     /// Extra trailing text (e.g. play count for recents).
     var trailingText: String?
@@ -135,6 +140,7 @@ struct TrackRow: View {
 
     init(track: Track, index: Int, style: TrackRowStyle = .full, playability: TrackPlayability = .playable,
          highlightsTopRanks: Bool = false, showsDuration: Bool = true, showsTrailingActions: Bool = true, showsLikeButton: Bool = true, showsAlbumSubtitle: Bool = false,
+         albumOnlySubtitle: Bool = false, showsMoreButton: Bool = false,
          chartRank: Int? = nil, previousChartRank: Int? = nil, chartGrowthRatio: Double? = nil,
          trailingText: String? = nil, removableFromPlaylistID: Int? = nil, onRemoved: (() -> Void)? = nil,
          onRecommendationReduced: ((Track) -> Void)? = nil, onDeleteFromCloud: ((Track) -> Void)? = nil, onPlay: @escaping () -> Void) {
@@ -150,6 +156,8 @@ struct TrackRow: View {
         self.highlightsTopRanks = highlightsTopRanks
         self.showsLikeButton = showsLikeButton
         self.showsAlbumSubtitle = showsAlbumSubtitle
+        self.albumOnlySubtitle = albumOnlySubtitle
+        self.showsMoreButton = showsMoreButton
         self.playability = playability
         self.trailingText = trailingText
         self.removableFromPlaylistID = removableFromPlaylistID
@@ -204,7 +212,12 @@ struct TrackRow: View {
                     .truncationMode(.tail)
                 HStack(spacing: Theme.Spacing.tight + 2) {
                     if showsPlatformMarks { PlatformMarkRow(providers: versions.map(\.provider), size: 14) }
-                    if showsAlbumSubtitle, !track.album.name.isEmpty {
+                    if albumOnlySubtitle, !track.album.name.isEmpty {
+                        Text(track.album.name)
+                            .font(Theme.Typography.secondary)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    } else if showsAlbumSubtitle, !track.album.name.isEmpty {
                         Text("\(track.artistNames)\(!isCompact && style == .likedMusic ? " · " : " - ")\(track.album.name)")
                             .font(Theme.Typography.secondary)
                             .foregroundStyle(.secondary)
@@ -253,7 +266,19 @@ struct TrackRow: View {
                     .foregroundStyle(.tertiary)
             }
 
-            if showsTrailingActions {
+            if showsMoreButton {
+                Menu {
+                    contextMenuItems
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("更多操作：\(track.name)")
+            } else if showsTrailingActions {
                 likeAndDuration
                     .padding(.leading, Theme.Spacing.control)
             }

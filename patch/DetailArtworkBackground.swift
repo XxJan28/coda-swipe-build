@@ -14,13 +14,23 @@ final class DetailArtworkAssets: @unchecked Sendable {
     let blue: Double
     let isDark: Bool
     let blurredImage: CGImage?
+    /// Raw average color of the artwork's bottom strip, before the neutral
+    /// mix. The immersive artist page derives its solid page color from it
+    /// so the hero photo dissolves into exactly that color.
+    let bottomRed: Double?
+    let bottomGreen: Double?
+    let bottomBlue: Double?
 
-    init(red: Double, green: Double, blue: Double, isDark: Bool, blurredImage: CGImage?) {
+    init(red: Double, green: Double, blue: Double, isDark: Bool, blurredImage: CGImage?,
+         bottomRed: Double? = nil, bottomGreen: Double? = nil, bottomBlue: Double? = nil) {
         self.red = red
         self.green = green
         self.blue = blue
         self.isDark = isDark
         self.blurredImage = blurredImage
+        self.bottomRed = bottomRed
+        self.bottomGreen = bottomGreen
+        self.bottomBlue = bottomBlue
     }
 
     static func fallback(dark: Bool) -> DetailArtworkAssets {
@@ -120,17 +130,26 @@ actor DetailArtworkProvider {
             scale.aspectRatio = 1
             image = scale.outputImage ?? image
         }
-        let average = CIFilter.areaAverage()
-        average.inputImage = image
-        average.extent = image.extent
-        var pixel = [UInt8](repeating: 0, count: 4)
-        guard let averageImage = average.outputImage else { return nil }
-        context.render(averageImage, toBitmap: &pixel, rowBytes: 4,
-                       bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
-                       format: .RGBA8, colorSpace: colorSpace)
-        let red = Double(pixel[0]) / 255
-        let green = Double(pixel[1]) / 255
-        let blue = Double(pixel[2]) / 255
+        func averageColor(in extent: CGRect) -> (red: Double, green: Double, blue: Double)? {
+            let average = CIFilter.areaAverage()
+            average.inputImage = image
+            average.extent = extent
+            var pixel = [UInt8](repeating: 0, count: 4)
+            guard let averageImage = average.outputImage else { return nil }
+            context.render(averageImage, toBitmap: &pixel, rowBytes: 4,
+                           bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+                           format: .RGBA8, colorSpace: colorSpace)
+            return (Double(pixel[0]) / 255, Double(pixel[1]) / 255, Double(pixel[2]) / 255)
+        }
+        guard let whole = averageColor(in: image.extent) else { return nil }
+        let red = whole.red
+        let green = whole.green
+        let blue = whole.blue
+        // CIImage's origin is bottom-left: the bottom strip is at minY.
+        let bottomExtent = CGRect(x: image.extent.minX, y: image.extent.minY,
+                                  width: image.extent.width,
+                                  height: max(1, image.extent.height * 0.3))
+        let bottom = averageColor(in: bottomExtent)
         let isDark = red * 0.2126 + green * 0.7152 + blue * 0.0722 < 0.52
         let sourceWeight = isDark ? 0.38 : 0.30
         let neutral = isDark ? 0.055 * 0.62 : 0.94 * 0.70
@@ -144,16 +163,36 @@ actor DetailArtworkProvider {
         let assets = DetailArtworkAssets(red: red * sourceWeight + neutral,
                                          green: green * sourceWeight + neutral,
                                          blue: blue * sourceWeight + neutral,
-                                         isDark: isDark, blurredImage: blurred)
+                                         isDark: isDark, blurredImage: blurred,
+                                         bottomRed: bottom?.red, bottomGreen: bottom?.green,
+                                         bottomBlue: bottom?.blue)
         cache.setObject(Box(assets), forKey: url as NSURL,
                         cost: blurred.map { $0.width * $0.height * 4 } ?? 0)
         return assets
     }
 }
 
+private struct DetailPageBackgroundColorKey: EnvironmentKey {
+    static let defaultValue = Color.black
+}
+
+extension EnvironmentValues {
+    /// The solid page color `DetailArtworkBackground` resolved, so a hero
+    /// inside the scrolling content can fade its photo into exactly the
+    /// color behind the list — no seam where the two meet.
+    var detailPageBackgroundColor: Color {
+        get { self[DetailPageBackgroundColorKey.self] }
+        set { self[DetailPageBackgroundColorKey.self] = newValue }
+    }
+}
+
 struct DetailArtworkBackground: ViewModifier {
     let artworkURL: String?
     var enabled = true
+    /// Artist page: solid dark page color taken from the photo's bottom
+    /// strip and darkened until white text reads on it, whatever the
+    /// system appearance. The hero fades into this same color.
+    var immersiveDark = false
     /// >1 deepens the artwork tint (artist page); 1 keeps the shared look.
     var saturation: Double = 1
     @Environment(\.colorScheme) private var systemScheme
@@ -164,6 +203,31 @@ struct DetailArtworkBackground: ViewModifier {
 
     private var palette: DetailArtworkAssets {
         assets ?? .fallback(dark: systemScheme == .dark)
+    }
+
+    /// The one solid color behind the whole immersive page: the photo's
+    /// bottom-strip average, mildly saturated, then scaled down until its
+    /// luminance is low enough for white text. The hero's gradient ends in
+    /// this exact color (via `detailPageBackgroundColor`).
+    private var immersivePageColor: Color {
+        let source: (red: Double, green: Double, blue: Double)
+        if let r = palette.bottomRed, let g = palette.bottomGreen, let b = palette.bottomBlue {
+            source = (r, g, b)
+        } else if assets != nil {
+            source = palette.sourceComponents
+        } else {
+            return Color(.sRGB, red: 0.13, green: 0.13, blue: 0.13, opacity: 1)
+        }
+        var components = DetailArtworkAssets.saturatedComponents(
+            red: source.red, green: source.green, blue: source.blue,
+            saturation: min(max(saturation, 1), 1.35))
+        let luminance = components.red * 0.2126 + components.green * 0.7152 + components.blue * 0.0722
+        if luminance > 0.16 {
+            let factor = (0.16 / luminance).squareRoot()
+            components = (components.red * factor, components.green * factor, components.blue * factor)
+        }
+        return Color(.sRGB, red: components.red, green: components.green,
+                     blue: components.blue, opacity: 1)
     }
 
     var phoneLayout = PhonePageLayout()
@@ -199,6 +263,7 @@ struct DetailArtworkBackground: ViewModifier {
     /// with its own wash direction) by WCAG contrast from linearized
     /// relative luminance, and the higher contrast wins.
     private func resolvedForegroundScheme(for palette: DetailArtworkAssets) -> ColorScheme {
+        if immersiveDark { return .dark }
         guard saturation > 1 else { return palette.isDark ? .dark : .light }
         let whiteText = contrastRatio(of: compositeComponents(palette, washIsBlack: true),
                                       againstLuminance: 1)
@@ -269,10 +334,17 @@ struct DetailArtworkBackground: ViewModifier {
                 }
             }
             .preference(key: AppPageBackgroundKey.self,
-                        value: usesArtworkBackground ? palette.saturatedBackground(saturation) : nil)
-            .environment(\.colorScheme, usesArtworkBackground ? (foregroundScheme ?? systemScheme) : systemScheme)
+                        value: usesArtworkBackground
+                            ? (immersiveDark ? immersivePageColor : palette.saturatedBackground(saturation))
+                            : nil)
+            .environment(\.detailPageBackgroundColor, immersivePageColor)
+            .environment(\.colorScheme, usesArtworkBackground
+                         ? (immersiveDark ? .dark : (foregroundScheme ?? systemScheme))
+                         : systemScheme)
             #if os(iOS)
-            .modifier(LegacyBarColorScheme(scheme: usesArtworkBackground ? (foregroundScheme ?? systemScheme) : systemScheme))
+            .modifier(LegacyBarColorScheme(scheme: usesArtworkBackground
+                                           ? (immersiveDark ? .dark : (foregroundScheme ?? systemScheme))
+                                           : systemScheme))
             #endif
             .task(id: "\(artworkURL ?? ""):\(usesArtworkBackground)") {
                 guard usesArtworkBackground else { return }
@@ -319,6 +391,13 @@ struct DetailArtworkBackground: ViewModifier {
         // to white/gray. The wash direction follows the resolved foreground
         // scheme — black wash under white text, white wash under black —
         // which at saturation 1 is the provider's verdict as before.
+        if immersiveDark {
+            // Solid color only: any blurred layer or wash over it would
+            // differ from the hero gradient's end color and show a seam.
+            return ZStack { immersivePageColor }
+                .frame(width: size.width, height: size.height)
+                .clipped()
+        }
         let washIsBlack = resolvedForegroundScheme(for: palette) == .dark
         return ZStack {
             palette.saturatedBackground(saturation)

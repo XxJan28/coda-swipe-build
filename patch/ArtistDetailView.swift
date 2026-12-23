@@ -45,7 +45,7 @@ struct ArtistDetailView: View {
                     profileHeader(artist)
                 } content: {
                     if !hotSongs.isEmpty {
-                        SectionHeader(title: "热门单曲", action: {
+                        SectionHeader(title: usesPhoneHeader ? "歌曲排行" : "热门单曲", action: {
                             openDestination(.artistSection(artistID, .songs))
                         })
                         .padding(.horizontal, layout.contentInset)
@@ -83,7 +83,7 @@ struct ArtistDetailView: View {
                 }
             }
         }
-        .modifier(DetailArtworkBackground(artworkURL: artist?.picUrl, saturation: usesPhoneHeader ? 2.4 : 1))
+        .modifier(DetailArtworkBackground(artworkURL: artist?.picUrl, saturation: usesPhoneHeader ? 1.35 : 1, immersiveDark: usesPhoneHeader))
         .loadingCrossfade(artist == nil && isLoading)
         .musicLibraryNavigationTitle(artist?.name ?? String(localized: "歌手"), enabled: true)
         #if os(iOS)
@@ -223,58 +223,57 @@ struct ArtistDetailView: View {
         }
     }
 
-    /// Apple Music-style immersive phone header: full-bleed artist photo with
-    /// the name overlaid at the bottom and a glass action row beneath it.
+    /// Apple Music-style immersive phone header: the photo fills the top
+    /// ~60% of the screen and dissolves into the page color; the name and
+    /// the action row sit centered over that fade.
     private func immersiveHeader(_ artist: ArtistSummary) -> some View {
-        VStack(spacing: Theme.Spacing.component) {
-            ArtistImmersiveHero(artist: artist, catalogText: catalogText(artist))
+        ArtistImmersiveHero(artist: artist) {
             immersiveActions(artist)
-                .padding(.horizontal, layout.contentInset)
-                .aboveHorizontalScroller()
         }
         .padding(.bottom, -Theme.Spacing.small)
+        .aboveHorizontalScroller()
     }
 
     private func immersiveActions(_ artist: ArtistSummary) -> some View {
-        ZStack {
-            HStack(spacing: Theme.Spacing.control) {
-                Button { showsArtistInfo = true } label: {
-                    Image(systemName: Self.infoSymbolName)
-                        .font(.title3.weight(.semibold))
-                        .frame(width: 48, height: 48)
-                        .compatGlass(interactive: true, in: Circle())
-                        .contentShape(Circle())
-                }
-                .accessibilityLabel("歌手信息")
-                .accessibilityIdentifier("artistInfo")
-                Spacer()
-                Button(action: toggleFollow) {
-                    CollectionStarIcon(isSelected: isFollowed)
-                        .font(.title3.weight(.semibold))
-                        .frame(width: 48, height: 48)
-                        .compatGlass(interactive: true, in: Circle())
-                        .contentShape(Circle())
-                }
-                .disabled(!(provider.supports(.collectionArtists) && account.isLoggedIn(on: provider) && !isLoadingFollow) || isUpdatingFollow)
-                .accessibilityLabel(isFollowed ? String(localized: "取消关注歌手") : String(localized: "关注歌手"))
-                .accessibilityIdentifier("artistFollow")
+        HStack(spacing: 28) {
+            Button { showsArtistInfo = true } label: {
+                Image(systemName: Self.infoSymbolName)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 52, height: 52)
+                    .compatGlass(interactive: true, in: Circle())
+                    .contentShape(Circle())
             }
+            .accessibilityLabel("歌手信息")
+            .accessibilityIdentifier("artistInfo")
             Button {
                 player.play(tracks: hotSongs, source: .artist(artistID),
                             context: .artist(id: artistID, name: artist.name))
             } label: {
                 Image(systemName: "play.fill")
-                    .font(.title2.weight(.bold))
-                    .frame(width: 64, height: 64)
-                    .compatGlass(interactive: true, in: Circle())
+                    .font(.title.weight(.bold))
+                    .foregroundStyle(.black.opacity(0.85))
+                    .frame(width: 72, height: 72)
+                    .background(Circle().fill(.white))
+                    .shadow(color: .black.opacity(0.25), radius: 16, y: 6)
                     .contentShape(Circle())
             }
             .disabled(hotSongs.isEmpty)
             .accessibilityLabel("播放热门单曲")
             .accessibilityIdentifier("artistPlayAll")
+            Button(action: toggleFollow) {
+                CollectionStarIcon(isSelected: isFollowed)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 52, height: 52)
+                    .compatGlass(interactive: true, in: Circle())
+                    .contentShape(Circle())
+            }
+            .disabled(!(provider.supports(.collectionArtists) && account.isLoggedIn(on: provider) && !isLoadingFollow) || isUpdatingFollow)
+            .accessibilityLabel(isFollowed ? String(localized: "取消关注歌手") : String(localized: "关注歌手"))
+            .accessibilityIdentifier("artistFollow")
         }
         .buttonStyle(.plain)
-        .foregroundStyle(.primary)
     }
 
     /// "info" is not present on every supported OS (notably iOS 16), where
@@ -321,15 +320,24 @@ struct ArtistDetailView: View {
         .presentationDragIndicator(.visible)
     }
 
-    /// Phone hot songs as a vertical ranked list (top 5); the section header
-    /// still opens the full list.
+    /// Phone hot songs as a compact vertical list (top 5), Apple Music
+    /// style: cover, title, album, "…" — no rank numbers, no durations.
+    /// The section header still opens the full list. (Track data carries
+    /// no release year, so none is shown.)
     private func hotSongsRankedList(_ artist: ArtistSummary) -> some View {
-        VStack(spacing: 1) {
+        VStack(spacing: 0) {
             // Keyed by position: the same song can appear twice in hotSongs.
             ForEach(Array(hotSongs.prefix(5).enumerated()), id: \.offset) { index, track in
+                if index > 0 {
+                    Divider()
+                        .overlay(Color.white.opacity(0.18))
+                        .padding(.leading, Theme.Layout.trackRowHorizontalInset
+                                 + Theme.Layout.trackArtworkSize + Theme.Spacing.control)
+                }
                 TrackRow(track: track, index: index + 1, style: .likedMusic,
-                         highlightsTopRanks: true, showsLikeButton: false,
-                         showsAlbumSubtitle: true) {
+                         highlightsTopRanks: false, showsDuration: false,
+                         showsLikeButton: false, showsAlbumSubtitle: true,
+                         albumOnlySubtitle: true, showsMoreButton: true) {
                     player.play(tracks: hotSongs, source: .artist(artistID), startAt: track,
                                 context: .artist(id: artistID, name: artist.name))
                 }
@@ -561,92 +569,112 @@ struct ArtistSectionView: View {
 
 
 /// Full-bleed artist photo header for the phone layout, in the style of
-/// Apple Music's artist page: the photo fills the width and runs under the
-/// navigation bar, the bottom fades into the page's artwork background, and
-/// the artist name sits over a darkened scrim so it stays readable on
-/// light photos.
-private struct ArtistImmersiveHero: View {
+/// Apple Music's artist page: the photo fills the top ~60% of the screen
+/// under the status bar, its bottom ~40% progressively blurs and fades
+/// into the solid page color (extracted from the photo's bottom strip by
+/// `DetailArtworkBackground`), and the centered name + action row sit over
+/// that fade. The gradient lives inside the scrolling hero and ends in
+/// exactly the page color, so scrolling never reveals a seam.
+private struct ArtistImmersiveHero<Actions: View>: View {
     let artist: ArtistSummary
-    let catalogText: String
+    @ViewBuilder var actions: () -> Actions
 
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.detailPageBackgroundColor) private var pageColor
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @ScaledMetric(relativeTo: .largeTitle) private var artistNameSize: CGFloat = 40
+
+    private var heroHeight: CGFloat {
+        #if os(iOS)
+        let screenHeight = UIScreen.main.bounds.height
+        #else
+        let screenHeight: CGFloat = 800
+        #endif
+        if verticalSizeClass == .compact {
+            return max(360, screenHeight * 0.6)
+        }
+        return max(460, screenHeight * 0.6)
+    }
 
     var body: some View {
         GeometryReader { geometry in
-            ZStack(alignment: .bottomLeading) {
-                CachedAsyncImage(url: artist.picUrl?.resizedImageURL(1536), animated: false) {
-                    LinearGradient(colors: [Theme.accentDeep, Theme.accent],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing)
-                }
-                .frame(width: geometry.size.width, height: geometry.size.height)
-                .clipped()
-                .saturation(1.08)
-                // Fade the photo's bottom edge into the themed page background.
-                .mask {
-                    LinearGradient(stops: [
-                        .init(color: .black, location: 0),
-                        .init(color: .black, location: 0.78),
-                        .init(color: .clear, location: 1),
-                    ], startPoint: .top, endPoint: .bottom)
-                }
-                .accessibilityHidden(true)
-                // Scrims, whatever the photo's brightness. The top one is
-                // deep enough at the navigation bar for the back button to
-                // read on a bright photo. The name scrim is anchored by a
-                // fixed distance from the bottom, not by proportion of the
-                // hero height, so a two-line name (and the shorter
-                // landscape hero) stays covered: its fade-in finishes
-                // above the tallest name block, then holds to the bottom.
+            ZStack(alignment: .bottom) {
+                photo(width: geometry.size.width, height: geometry.size.height)
+                // Top scrim so the status bar and back button read on a
+                // bright photo.
                 VStack(spacing: 0) {
                     LinearGradient(stops: [
-                        .init(color: .black.opacity(0.50), location: 0),
-                        .init(color: .black.opacity(0.38), location: 0.55),
+                        .init(color: .black.opacity(0.45), location: 0),
+                        .init(color: .black.opacity(0.22), location: 0.55),
                         .init(color: .clear, location: 1),
                     ], startPoint: .top, endPoint: .bottom)
-                    .frame(height: 160)
+                    .frame(height: 150)
                     Spacer(minLength: 0)
-                }
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-                VStack(spacing: 0) {
-                    Spacer(minLength: 0)
-                    LinearGradient(stops: [
-                        .init(color: .clear, location: 0),
-                        .init(color: .black.opacity(0.55), location: 0.35),
-                        .init(color: .black.opacity(0.78), location: 1),
-                    ], startPoint: .top, endPoint: .bottom)
-                    .frame(height: min(260, geometry.size.height))
                 }
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
 
-                VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
+                VStack(spacing: 20) {
                     Text(artist.name)
-                        .font(.system(size: min(artistNameSize, 56), weight: .bold))
+                        .font(.system(size: min(artistNameSize, 52), weight: .bold))
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
                         .lineLimit(2)
                         .minimumScaleFactor(0.7)
                         .shadow(color: .black.opacity(0.35), radius: 8, y: 2)
                         .accessibilityAddTraits(.isHeader)
-                    if !artist.alias.isEmpty {
-                        Text(artist.alias.joined(separator: " / "))
-                            .font(Theme.Typography.secondary)
-                            .foregroundStyle(.white.opacity(0.85))
-                            .lineLimit(1)
-                    }
-                    Text(catalogText)
-                        .font(Theme.Typography.secondary.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.85))
-                        .lineLimit(1)
+                    actions()
                 }
-                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
                 .padding(.horizontal, Theme.Spacing.phonePage)
-                .padding(.bottom, Theme.Spacing.component)
+                .padding(.bottom, 28)
             }
         }
-        .frame(height: verticalSizeClass == .compact ? 300 : 460)
+        .frame(height: heroHeight)
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("artistImmersiveHero")
+    }
+
+    @ViewBuilder
+    private func photo(width: CGFloat, height: CGFloat) -> some View {
+        let url = artist.picUrl?.resizedImageURL(1536)
+        ZStack {
+            // Top-aligned fill so a tall portrait photo crops at the
+            // bottom (into the fade), never through the head.
+            CachedAsyncImage(url: url, animated: false) {
+                LinearGradient(colors: [Theme.accentDeep, Theme.accent],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+            }
+            .frame(width: width, height: height, alignment: .top)
+            .clipped()
+            if !reduceTransparency {
+                // Progressive blur over the bottom ~40%: a blurred copy of
+                // the same photo, masked in from mid-height down.
+                CachedAsyncImage(url: url, animated: false) { Color.clear }
+                    .frame(width: width, height: height, alignment: .top)
+                    .clipped()
+                    .blur(radius: 28)
+                    .mask {
+                        LinearGradient(stops: [
+                            .init(color: .clear, location: 0.52),
+                            .init(color: .black.opacity(0.55), location: 0.72),
+                            .init(color: .black, location: 0.92),
+                        ], startPoint: .top, endPoint: .bottom)
+                    }
+            }
+            // Color fade into the page color. The start sits high and the
+            // end is fully opaque page color, so the hero's bottom edge is
+            // indistinguishable from the list background below it.
+            LinearGradient(stops: [
+                .init(color: pageColor.opacity(0), location: reduceTransparency ? 0.3 : 0.42),
+                .init(color: pageColor.opacity(0.38), location: 0.62),
+                .init(color: pageColor.opacity(0.78), location: 0.82),
+                .init(color: pageColor, location: 1),
+            ], startPoint: .top, endPoint: .bottom)
+        }
+        .frame(width: width, height: height)
+        .clipped()
+        .accessibilityHidden(true)
     }
 }
