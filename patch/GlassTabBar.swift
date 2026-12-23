@@ -247,6 +247,12 @@ struct IOSMiniPlayerBar: View {
     @State private var previewTrack: Track?
     @State private var isSettlingSwipe = false
     @State private var swipeGeneration = 0
+    /// 回弹中尚未执行的切歌（true = 下一首）。
+    @State private var pendingSwitch: Bool?
+    /// 回弹中即将落到的歌曲。
+    @State private var settlingTrack: Track?
+    /// 锁定横向时手指已走过的距离，避免起步跳一下。
+    @State private var dragOrigin: CGFloat = 0
     @State private var suppressTapUntil = Date.distantPast
 
     private enum SwipeAxis { case horizontal, vertical }
@@ -444,23 +450,29 @@ struct IOSMiniPlayerBar: View {
     private var expandGesture: some Gesture {
         DragGesture(minimumDistance: 8)
             .onChanged { value in
-                guard player.hasCurrentTrack, !isSettlingSwipe else { return }
+                guard player.hasCurrentTrack else { return }
                 let width = value.translation.width
                 let height = value.translation.height
                 if swipeAxis == nil {
                     guard max(abs(width), abs(height)) > 10 else { return }
                     swipeAxis = abs(width) > abs(height) ? .horizontal : .vertical
                     if swipeAxis == .horizontal {
-                        swipeGeneration += 1
-                        frozenTrack = player.currentTrack
+                        dragOrigin = width
+                        if isSettlingSwipe {
+                            interruptSettle()
+                        } else {
+                            swipeGeneration += 1
+                            frozenTrack = player.currentTrack
+                        }
                     }
                 }
                 guard swipeAxis == .horizontal else { return }
-                previewTrack = adjacentTrack(next: width < 0)
+                let dragged = width - dragOrigin
+                previewTrack = adjacentTrack(next: dragged < 0)
                 // Rubber-band when there is nowhere to go (queue end, FM
                 // previous) and past one full page.
-                var offset = width
-                if previewTrack == nil { offset = width * 0.35 }
+                var offset = dragged
+                if previewTrack == nil { offset = dragged * 0.35 }
                 if abs(offset) > pageWidth {
                     offset = (offset > 0 ? 1 : -1) * (pageWidth + (abs(offset) - pageWidth) * 0.3)
                 }
@@ -487,31 +499,64 @@ struct IOSMiniPlayerBar: View {
             }
     }
 
+    /// 上一次动画还没结束就又开始滑：立即收尾，接住新手势。
+    private func interruptSettle() {
+        swipeGeneration += 1
+        flushPendingSwitch()
+        isSettlingSwipe = false
+        frozenTrack = player.isFMMode ? (settlingTrack ?? player.currentTrack) : player.currentTrack
+        previewTrack = nil
+        settlingTrack = nil
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { swipeOffset = 0 }
+    }
+
+    private func flushPendingSwitch() {
+        guard let goNext = pendingSwitch else { return }
+        pendingSwitch = nil
+        if goNext { player.next() } else { player.previous() }
+    }
+
     private func endHorizontalSwipe(_ value: DragGesture.Value) {
-        let width = value.translation.width
-        if abs(width) > 20 {
+        // 与预览同一口径：都扣掉锁定方向时的起步距离。
+        let dragged = value.translation.width - dragOrigin
+        let predicted = value.predictedEndTranslation.width - dragOrigin
+        if abs(value.translation.width) > 20 {
             suppressTapUntil = Date().addingTimeInterval(0.45)
         }
-        let goNext = width < 0
+        let goNext = dragged < 0
         // A Qishui feed can load more even with no preview to show.
         let canSwitch = previewTrack != nil
             || (goNext && player.source.qishuiFeed?.hasMore == true)
         let committed = canSwitch
-            && (abs(width) >= 50 || abs(value.predictedEndTranslation.width) >= 140)
+            // 松手时往回甩视为取消。
+            && predicted * dragged > 0
+            && (abs(dragged) >= 50 || abs(predicted) >= 140)
         swipeGeneration += 1
         let generation = swipeGeneration
         isSettlingSwipe = true
         // Carry the finger's velocity into the spring so the page keeps
         // moving instead of restarting from rest (the old fixed spring
         // read as a hard cut).
-        let velocity = Double((value.predictedEndTranslation.width - width) / pageWidth) * 2
-        let settle = Animation.interpolatingSpring(
-            mass: 1, stiffness: 260, damping: 30,
-            initialVelocity: min(max(velocity, -6), 6))
         let target: CGFloat = committed ? (goNext ? -pageWidth : pageWidth) : 0
+        // initialVelocity 以“朝向目标”为正，单位是“剩余距离/秒”。
+        // ×4 是由预测终点估算手指速度的经验系数。
+        let remaining = target - swipeOffset
+        let velocity = abs(remaining) > 1
+            ? Double((predicted - dragged) * 4 / remaining) : 0
+        let settle = Animation.interpolatingSpring(
+            mass: 1, stiffness: 260, damping: 32,
+            initialVelocity: min(max(velocity, -3), 8))
+        settlingTrack = committed ? previewTrack : nil
+        pendingSwitch = committed ? goNext : nil
         let finish = { [self] in
-            guard generation == swipeGeneration else { return }
+            // 动画回调和兜底定时器只有先到的那个生效。
+            guard generation == swipeGeneration, isSettlingSwipe else { return }
+            flushPendingSwitch()
             isSettlingSwipe = false
+            settlingTrack = nil
+            dragOrigin = 0
             if committed {
                 // The incoming page is exactly in place and fully opaque;
                 // swapping it for the real current track at offset 0 is
@@ -543,17 +588,9 @@ struct IOSMiniPlayerBar: View {
             }
         } else {
             withAnimation(settle) { swipeOffset = target }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { finish() }
         }
-        if committed {
-            // Let the paging animation get going before next()/previous()
-            // starts source resolution and metadata work on the main
-            // thread; 120ms is inaudible next to stream buffering.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                guard generation == swipeGeneration else { return }
-                if goNext { player.next() } else { player.previous() }
-            }
-        }
+        // 兜底：旧系统没有完成回调，新系统回调也可能丢失。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { finish() }
     }
 
     private func showNowPlaying() {
