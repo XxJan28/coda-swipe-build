@@ -395,7 +395,7 @@ struct IOSMiniPlayerBar: View {
                 width: artworkSize,
                 height: artworkSize
             )
-            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: artworkSize * 0.15, style: .continuous))
             .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
     }
 
@@ -417,8 +417,10 @@ struct IOSMiniPlayerBar: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// Kept near 70% of the bar's height so the cover sits in the capsule
+    /// instead of filling it edge to edge.
     private var artworkSize: CGFloat {
-        presentation.isInline ? 30 : 40
+        presentation.isInline ? 26 : 34
     }
 
     /// 36pt hit area with a `.title3`-sized (20pt) symbol.
@@ -544,13 +546,10 @@ struct IOSMiniPlayerBar: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { finish() }
         }
         if committed {
-            // Let the paging animation get going before next()/previous()
-            // starts source resolution and metadata work on the main
-            // thread; 120ms is inaudible next to stream buffering.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                guard generation == swipeGeneration else { return }
-                if goNext { player.next() } else { player.previous() }
-            }
+            // Switch at once: source resolution runs alongside the paging
+            // animation instead of after it, so the new stream starts
+            // buffering the moment the finger lifts.
+            if goNext { player.next() } else { player.previous() }
         }
     }
 

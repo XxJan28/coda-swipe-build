@@ -17,6 +17,11 @@ workflows:
           set -e
           git clone --depth 1 https://github.com/Wow-CaiCai/Coda.git coda
           cp patch/GlassTabBar.swift coda/Sources/Coda/Features/GlassTabBar.swift
+          cp patch/QueuePrefetcher.swift coda/Sources/Coda/Core/Player/QueuePrefetcher.swift
+          cp patch/PlayerService.swift coda/Sources/Coda/Core/Player/PlayerService.swift
+          cp patch/PlaybackSourceResolver.swift coda/Sources/Coda/Core/Player/PlaybackSourceResolver.swift
+          cp patch/AudioSourceResolver.swift coda/Sources/Coda/Core/Player/AudioSources/AudioSourceResolver.swift
+          cp patch/CustomAudioSource.swift coda/Sources/Coda/Core/Player/AudioSources/CustomSource/CustomAudioSource.swift
       - name: Build unsigned iOS IPA
         script: |
           set -e
