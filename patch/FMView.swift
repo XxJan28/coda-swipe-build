@@ -24,14 +24,31 @@ struct FMView: View {
         }
         .navigationTitle("漫游")
         .compatHiddenToolbarBackground()
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                // The mode switch lives in the roaming page's own 「…」
+                // menu only — never in the regular player's menu.
+                Menu {
+                    Button {
+                        showModePicker = true
+                    } label: {
+                        Label("私人漫游模式 · \(player.fmMode.name)",
+                              systemImage: player.fmMode.systemImage)
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.body.weight(.semibold))
+                        .frame(width: 44, height: 44)
+                        .compatGlass(interactive: true, in: Circle())
+                        .contentShape(Circle())
+                }
+                .accessibilityLabel("更多操作")
+                .accessibilityIdentifier("fmMoreMenu")
+            }
+        }
         .sheet(isPresented: $showModePicker) {
             PersonalFMModePicker()
         }
-    }
-
-    /// 「私人漫游 · 当前模式」 — tapping opens the mode picker.
-    private var modeHeader: some View {
-        PersonalFMModeCapsule { showModePicker = true }
     }
 
     private var track: Track? {
@@ -41,22 +58,29 @@ struct FMView: View {
     // MARK: - Backdrop
 
     private var backdrop: some View {
-        ZStack {
-            Platform.windowBackgroundColor
-            if let cover = track?.album.picUrl?.resizedImageURL(384) {
-                CachedAsyncImage(url: cover)
-                    .scaledToFill()
-                    .blur(radius: 80)
-                    .opacity(colorScheme == .dark ? 0.45 : 0.3)
-                    .saturation(1.4)
+        // Overlay, not ZStack siblings: a scaledToFill cover reports its
+        // overflowed size, and as a ZStack child that widened the whole
+        // stack (the mode sheet's cards ran off both screen edges). An
+        // overlay never affects the base view's layout size.
+        Platform.windowBackgroundColor
+            .overlay {
+                if let cover = track?.album.picUrl?.resizedImageURL(384) {
+                    CachedAsyncImage(url: cover)
+                        .scaledToFill()
+                        .blur(radius: 80)
+                        .opacity(colorScheme == .dark ? 0.45 : 0.3)
+                        .saturation(1.4)
+                }
             }
-            LinearGradient(
-                colors: [.clear, Platform.windowBackgroundColor.opacity(0.6)],
-                startPoint: .top, endPoint: .bottom
-            )
-        }
-        .ignoresSafeArea()
-        .animation(AppAnimation.smooth, value: track?.id)
+            .overlay {
+                LinearGradient(
+                    colors: [.clear, Platform.windowBackgroundColor.opacity(0.6)],
+                    startPoint: .top, endPoint: .bottom
+                )
+            }
+            .ignoresSafeArea()
+            .clipped()
+            .animation(AppAnimation.smooth, value: track?.id)
     }
 
     // MARK: - Content
@@ -68,9 +92,6 @@ struct FMView: View {
             let spacing: CGFloat = isPhone && geo.size.height < 520 ? Theme.Spacing.control : Theme.Spacing.section
 
             VStack(spacing: spacing) {
-                modeHeader
-                    .padding(.top, Theme.Spacing.small)
-
                 Spacer()
 
                 ZStack {
@@ -220,91 +241,38 @@ struct FMView: View {
     }
 }
 
-/// 「私人漫游 · 当前模式」 capsule — the mode-picker entry point, shared by
-/// the FM page and the now-playing page (the home FM card starts playback
-/// directly, so the player is where most users meet FM).
-struct PersonalFMModeCapsule: View {
-    @EnvironmentObject private var player: PlayerService
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: Theme.Spacing.small) {
-                Image(systemName: player.fmMode.systemImage)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Theme.accent)
-                Text("私人漫游 · \(player.fmMode.name)")
-                    .font(Theme.Typography.body.weight(.semibold))
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, Theme.Spacing.component)
-            .frame(minHeight: 44)
-            .modifier(FloatingGlassSurface(shape: Capsule(), interactive: true))
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.pressable)
-        .accessibilityLabel("私人漫游，当前模式\(player.fmMode.name)，点按切换模式")
-    }
-}
-
-/// The 私人漫游 mode picker: the three primary modes as large cards, then the
-/// scene modes as a grid. Picking a mode jumps straight to that mode's first
-/// song (see `PlayerService.setFMMode`) and closes the sheet.
+/// The 私人漫游 mode picker, Apple Music style: the three primary modes as
+/// one rounded grouped list, then the scene modes as two-column gradient
+/// cards. Picking a mode jumps straight to that mode's first song (see
+/// `PlayerService.setFMMode`) and closes the sheet. Content is constrained
+/// to the sheet width (20pt margins, vertical scrolling only) — no
+/// full-bleed backdrop layer may widen it past the screen edges.
 struct PersonalFMModePicker: View {
     @EnvironmentObject private var player: PlayerService
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                backdrop
-                ScrollView {
-                // One glass container for every mode face: OS 26 renders them
-                // as shared Liquid Glass, older systems pass through to each
-                // card's compatGlass. Spacing stays under the 12pt card gaps
-                // so adjacent faces never merge into one blob.
-                CompatGlassGroup(spacing: 8) {
-                VStack(alignment: .leading, spacing: Theme.Spacing.section) {
-                    VStack(spacing: Theme.Spacing.control) {
-                        ForEach(PersonalFMMode.primary) { mode in
-                            primaryCard(mode)
-                        }
-                    }
-
-                    Text("场景模式")
-                        .font(Theme.Typography.sectionTitle.weight(.semibold))
-                        .accessibilityAddTraits(.isHeader)
-
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Theme.Spacing.control),
-                                             count: 4),
-                              spacing: Theme.Spacing.control) {
-                        ForEach(PersonalFMMode.scenes) { mode in
-                            sceneCell(mode)
-                        }
-                    }
-
-                    // Coda cannot tell whether the plugin honors modes; say so
-                    // instead of pretending the switch always takes effect.
+            ScrollView {
+                VStack(alignment: .leading, spacing: 28) {
+                    primaryGroup
+                    sceneSection
+                    // Coda cannot tell whether the plugin honors modes; say
+                    // so instead of pretending the switch always takes effect.
                     Text("需支持模式的网易云插件，旧插件将按默认模式播放")
                         .font(Theme.Typography.caption)
                         .foregroundStyle(.tertiary)
                         .frame(maxWidth: .infinity, alignment: .center)
                 }
-                .padding(Theme.Layout.contentInset)
-                }
-                }
-                .scrollContentBackground(.hidden)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 20)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .background(Platform.windowBackgroundColor)
             .navigationTitle("漫游模式")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
-            .compatHiddenToolbarBackground()
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
@@ -317,6 +285,7 @@ struct PersonalFMModePicker: View {
                 }
             }
         }
+        .preferredColorScheme(.dark)
         #if os(iOS)
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
@@ -324,54 +293,42 @@ struct PersonalFMModePicker: View {
         .modifier(ModePickerSheetBackground())
     }
 
-    /// Same visual language as the rest of the app: the shared bar material
-    /// (as on the add-to-playlist sheet) so the fluid artwork background
-    /// behind the sheet tints through, washed with the current cover exactly
-    /// like `FMView.backdrop` instead of the opaque system sheet gray.
-    private var backdrop: some View {
-        ZStack {
-            Rectangle().fill(Theme.barMaterial)
-            if !reduceTransparency,
-               let cover = player.currentTrack?.album.picUrl?.resizedImageURL(384) {
-                CachedAsyncImage(url: cover)
-                    .scaledToFill()
-                    .blur(radius: 80)
-                    .opacity(colorScheme == .dark ? 0.45 : 0.3)
-                    .saturation(1.4)
-            }
-            LinearGradient(
-                colors: [.clear, Platform.windowBackgroundColor.opacity(0.6)],
-                startPoint: .top, endPoint: .bottom
-            )
-        }
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-        .animation(AppAnimation.smooth, value: player.currentTrack?.id)
-    }
-
     private func pick(_ mode: PersonalFMMode) {
         player.setFMMode(mode)
         dismiss()
     }
 
-    private func primaryCard(_ mode: PersonalFMMode) -> some View {
+    /// The three primary modes in one rounded group with hairline dividers;
+    /// the selected row carries a red checkmark.
+    private var primaryGroup: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(PersonalFMMode.primary.enumerated()), id: \.element.id) { index, mode in
+                if index > 0 {
+                    Divider()
+                        .overlay(Color.white.opacity(0.12))
+                        .padding(.leading, 68)
+                }
+                primaryRow(mode)
+            }
+        }
+        .background(Color.white.opacity(0.08),
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func primaryRow(_ mode: PersonalFMMode) -> some View {
         let selected = player.fmMode == mode
-        let shape = RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous)
         return Button {
             pick(mode)
         } label: {
             HStack(spacing: Theme.Spacing.component) {
                 Image(systemName: mode.systemImage)
                     .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(selected ? Color.white : mode.tintColor)
-                    .frame(width: 48, height: 48)
-                    .background(selected ? AnyShapeStyle(Theme.accentGradient)
-                                         : AnyShapeStyle(Color.primary.opacity(0.06)),
-                                in: Circle())
+                    .foregroundStyle(mode.tintColor)
+                    .frame(width: 36, height: 36)
                 VStack(alignment: .leading, spacing: Theme.Spacing.micro) {
                     Text(mode.name)
                         .font(Theme.Typography.cardTitle)
+                        .foregroundStyle(.white)
                     if let subtitle = mode.subtitle {
                         Text(subtitle)
                             .font(Theme.Typography.secondary)
@@ -379,84 +336,99 @@ struct PersonalFMModePicker: View {
                             .lineLimit(1)
                     }
                 }
-                Spacer()
+                Spacer(minLength: 0)
                 if selected {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 20))
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 17, weight: .bold))
                         .foregroundStyle(Theme.accent)
                 }
             }
-            .padding(Theme.Spacing.component)
-            .compatGlass(interactive: true, in: shape)
-            .overlay {
-                // Selected tint sits above the glass face; as a background
-                // under it the glass washed the accent out.
-                if selected {
-                    shape.fill(Theme.accent.opacity(0.12))
-                    shape.strokeBorder(Theme.accent.opacity(0.55), lineWidth: 1.5)
-                } else {
-                    shape.strokeBorder(.primary.opacity(0.06), lineWidth: 0.5)
-                }
-            }
-            .contentShape(shape)
+            .padding(.horizontal, Theme.Spacing.component)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.pressable)
+        .buttonStyle(.plain)
+        .accessibilityLabel(mode.subtitle.map { "\(mode.name)，\($0)" } ?? mode.name)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func sceneCell(_ mode: PersonalFMMode) -> some View {
+    private var sceneSection: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.component) {
+            Text("场景模式")
+                .font(Theme.Typography.sectionTitle.weight(.semibold))
+                .foregroundStyle(.white)
+                .accessibilityAddTraits(.isHeader)
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12),
+                                GridItem(.flexible(), spacing: 12)],
+                      spacing: 12) {
+                ForEach(PersonalFMMode.scenes) { mode in
+                    sceneCard(mode)
+                }
+            }
+        }
+    }
+
+    /// Gradient card in the mode's own color (bright top, dark bottom so
+    /// the white name stays readable), solid symbol top-right, name
+    /// bottom-left.
+    private func sceneCard(_ mode: PersonalFMMode) -> some View {
         let selected = player.fmMode == mode
-        let shape = RoundedRectangle(cornerRadius: Theme.Radius.large, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         return Button {
             pick(mode)
         } label: {
-            VStack(spacing: Theme.Spacing.small) {
+            ZStack(alignment: .bottomLeading) {
+                shape.fill(LinearGradient(
+                    colors: [mode.tintColor, mode.tintDarkColor],
+                    startPoint: .topLeading, endPoint: .bottomTrailing))
                 Image(systemName: mode.systemImage)
-                    .font(.system(size: 20, weight: .medium))
-                    .foregroundStyle(selected ? Color.white : mode.tintColor)
-                    .frame(width: 44, height: 44)
-                    .background(selected ? AnyShapeStyle(mode.tintColor)
-                                         : AnyShapeStyle(Color.primary.opacity(0.06)),
-                                in: Circle())
+                    .font(.system(size: 44, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .padding(10)
                 Text(mode.name)
-                    .font(Theme.Typography.caption.weight(selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? Theme.accent : Color.primary)
+                    .font(.headline.weight(.bold))
+                    .foregroundStyle(.white)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
+                    .padding(12)
+                if selected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 20))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .padding(10)
+                }
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, Theme.Spacing.control)
-            .compatGlass(interactive: true, in: shape)
+            .frame(height: 100)
             .overlay {
-                // Selected tint above the glass, as in primaryCard.
                 if selected {
-                    shape.fill(Theme.accent.opacity(0.12))
-                    shape.strokeBorder(Theme.accent.opacity(0.55), lineWidth: 1.5)
-                } else {
-                    shape.strokeBorder(.primary.opacity(0.06), lineWidth: 0.5)
+                    shape.strokeBorder(.white, lineWidth: 2)
                 }
             }
             .contentShape(shape)
         }
         .buttonStyle(.pressable)
+        .accessibilityLabel(mode.name)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
-/// The add-to-playlist sheet's background recipe: shared bar material as the
-/// presentation background where available (iOS 16.4+), plain material fill
-/// on older systems and macOS.
+/// Solid dark system background for the picker sheet (no artwork wash
+/// bleeding through), as the presentation background where available.
 private struct ModePickerSheetBackground: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
         #if os(iOS)
         if #available(iOS 16.4, *) {
-            content.presentationBackground(Theme.barMaterial)
+            content.presentationBackground(Platform.windowBackgroundColor)
         } else {
-            content.background(Theme.barMaterial)
+            content.background(Platform.windowBackgroundColor)
         }
         #else
-        content.background(Theme.barMaterial)
+        content.background(Platform.windowBackgroundColor)
         #endif
     }
 }
@@ -466,5 +438,12 @@ private extension PersonalFMMode {
         Color(red: Double(tint >> 16 & 0xFF) / 255,
               green: Double(tint >> 8 & 0xFF) / 255,
               blue: Double(tint & 0xFF) / 255)
+    }
+
+    /// The same hue darkened toward black, for the card gradient's foot.
+    var tintDarkColor: Color {
+        Color(red: Double(tint >> 16 & 0xFF) / 255 * 0.38,
+              green: Double(tint >> 8 & 0xFF) / 255 * 0.38,
+              blue: Double(tint & 0xFF) / 255 * 0.38)
     }
 }

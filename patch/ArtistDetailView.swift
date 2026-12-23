@@ -41,7 +41,7 @@ struct ArtistDetailView: View {
     var body: some View {
         Group {
             if let artist {
-                SongCollectionSplitPage {
+                SongCollectionSplitPage(immersiveTop: usesPhoneHeader) {
                     profileHeader(artist)
                 } content: {
                     if !hotSongs.isEmpty {
@@ -89,6 +89,14 @@ struct ArtistDetailView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        .preference(key: AppImmersiveTopKey.self, value: usesPhoneHeader)
+        .toolbar {
+            if usesPhoneHeader, let artist {
+                ToolbarItem(placement: .primaryAction) {
+                    artistShareButton(artist)
+                }
+            }
+        }
         .panelRefresh(key: "artist:\(artistID):\(account.libraryRevision):\(MusicProviderContext.shared.authenticationKey ?? "guest")") {
             await load(force: $0)
         }
@@ -287,6 +295,66 @@ struct ArtistDetailView: View {
         "info.circle"
         #endif
     }
+
+    /// Share button mirroring the system back button: same-size circular
+    /// glass, white icon, aligned in the navigation bar. Artist data has
+    /// no homepage URL field, so this shares the name and avatar image
+    /// rather than inventing a link.
+    @ViewBuilder
+    private func artistShareButton(_ artist: ArtistSummary) -> some View {
+        #if os(iOS)
+        Button {
+            presentArtistShare(artist)
+        } label: {
+            Image(systemName: "square.and.arrow.up")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(width: 44, height: 44)
+                .compatGlass(interactive: true, in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("分享歌手")
+        .accessibilityIdentifier("artistShare")
+        #else
+        ShareLink(item: artist.name) {
+            Image(systemName: "square.and.arrow.up")
+        }
+        .accessibilityLabel("分享歌手")
+        #endif
+    }
+
+    #if os(iOS)
+    private func presentArtistShare(_ artist: ArtistSummary) {
+        Task { @MainActor in
+            var items: [Any] = [artist.name]
+            if let url = artist.picUrl?.resizedImageURL(512) {
+                if let image = await ImageCache.shared.image(for: url) {
+                    items.append(image)
+                } else {
+                    items.append(url)
+                }
+            }
+            presentShareSheet(items: items)
+        }
+    }
+
+    private func presentShareSheet(items: [Any]) {
+        let activity = UIActivityViewController(activityItems: items, applicationActivities: nil)
+        guard let scene = UIApplication.shared.connectedScenes
+                .first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene,
+              let root = scene.keyWindow?.rootViewController else { return }
+        var presenter = root
+        while let presented = presenter.presentedViewController {
+            presenter = presented
+        }
+        // iPad popover anchor; harmless on iPhone.
+        activity.popoverPresentationController?.sourceView = presenter.view
+        activity.popoverPresentationController?.sourceRect =
+            CGRect(x: presenter.view.bounds.maxX - 44, y: 44, width: 1, height: 1)
+        presenter.present(activity, animated: true)
+    }
+    #endif
 
     private func artistInfoSheet(_ artist: ArtistSummary) -> some View {
         ScrollView {
@@ -580,6 +648,7 @@ private struct ArtistImmersiveHero<Actions: View>: View {
     @ViewBuilder var actions: () -> Actions
 
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.detailTopSafeInset) private var topSafeInset
     @Environment(\.detailPageBackgroundColor) private var pageColor
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @ScaledMetric(relativeTo: .largeTitle) private var artistNameSize: CGFloat = 40
@@ -590,27 +659,35 @@ private struct ArtistImmersiveHero<Actions: View>: View {
         #else
         let screenHeight: CGFloat = 800
         #endif
+        // The photo starts at y=0 under the status/navigation bars, so
+        // add that covered inset: the visible height stays ~60%.
         if verticalSizeClass == .compact {
-            return max(360, screenHeight * 0.6)
+            return max(360, screenHeight * 0.6) + topSafeInset
         }
-        return max(460, screenHeight * 0.6)
+        return max(460, screenHeight * 0.6) + topSafeInset
     }
 
     var body: some View {
         GeometryReader { geometry in
+            // Pulling down moves the hero's top below y=0; grow the photo
+            // by that amount (anchored at its bottom) so no page color
+            // shows above it.
+            let pull = max(0, geometry.frame(in: .global).minY)
             ZStack(alignment: .bottom) {
-                photo(width: geometry.size.width, height: geometry.size.height)
+                photo(width: geometry.size.width, height: geometry.size.height + pull)
+                    .offset(y: -pull)
                 // Top scrim so the status bar and back button read on a
                 // bright photo.
                 VStack(spacing: 0) {
                     LinearGradient(stops: [
-                        .init(color: .black.opacity(0.45), location: 0),
-                        .init(color: .black.opacity(0.22), location: 0.55),
+                        .init(color: .black.opacity(0.38), location: 0),
+                        .init(color: .black.opacity(0.16), location: 0.55),
                         .init(color: .clear, location: 1),
                     ], startPoint: .top, endPoint: .bottom)
-                    .frame(height: 150)
+                    .frame(height: 120 + pull)
                     Spacer(minLength: 0)
                 }
+                .offset(y: -pull)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
 
@@ -622,6 +699,7 @@ private struct ArtistImmersiveHero<Actions: View>: View {
                         .lineLimit(2)
                         .minimumScaleFactor(0.7)
                         .shadow(color: .black.opacity(0.35), radius: 8, y: 2)
+                        .appMainTitle()
                         .accessibilityAddTraits(.isHeader)
                     actions()
                 }

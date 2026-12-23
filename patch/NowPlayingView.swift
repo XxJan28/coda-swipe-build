@@ -1594,7 +1594,6 @@ struct NowPlayingTrackMoreMenu: View {
     var onOpenDestination: ((Destination) -> Void)? = nil
     @EnvironmentObject private var account: AccountStore
     @ObservedObject private var mode = AggregateMode.shared
-    @State private var showFMModePicker = false
 
     #if os(macOS)
     @EnvironmentObject private var settings: SettingsManager
@@ -1603,9 +1602,6 @@ struct NowPlayingTrackMoreMenu: View {
 
     var body: some View {
         menu
-            .sheet(isPresented: $showFMModePicker) {
-                PersonalFMModePicker()
-            }
     }
 
     @ViewBuilder
@@ -1684,7 +1680,6 @@ struct NowPlayingTrackMoreMenu: View {
 
     @ViewBuilder
     private var portraitMenuContents: some View {
-        fmModeMenu
         if showsPlaybackControls {
             playbackControls
             Divider()
@@ -1718,7 +1713,6 @@ struct NowPlayingTrackMoreMenu: View {
 
     @ViewBuilder
     private var standardMenuContents: some View {
-        fmModeMenu
         if showsPlaybackControls {
             playbackControls
             Divider()
@@ -1746,29 +1740,6 @@ struct NowPlayingTrackMoreMenu: View {
 
         Divider()
         TrackDownloadActions(track: track, showsIcons: true)
-    }
-
-    /// 私人漫游模式入口 lives in the 「…」 menu while roaming (the home FM
-    /// card starts playback directly, so the FM page picker alone is not
-    /// reachable). It opens the glass mode picker sheet; picking a mode
-    /// switches straight to its first song.
-    @ViewBuilder
-    private var fmModeMenu: some View {
-        if player.isFMMode {
-            Button {
-                #if os(macOS)
-                showsMorePopover = false
-                #endif
-                // Present on the next runloop: setting the sheet state in the
-                // same turn as the menu/popover dismissal can swallow the
-                // presentation while the menu is still closing.
-                DispatchQueue.main.async { showFMModePicker = true }
-            } label: {
-                Label("私人漫游模式 · \(player.fmMode.name)",
-                      systemImage: player.fmMode.systemImage)
-            }
-            Divider()
-        }
     }
 
     @ViewBuilder

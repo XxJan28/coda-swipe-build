@@ -48,14 +48,14 @@ struct PersonalFMMode: Identifiable, Hashable {
 
     /// The scene modes shown as a grid under 「场景模式」.
     static let scenes: [PersonalFMMode] = [
-        scene("sad", "伤感", "heart.slash", 0x3A5FC0),
+        scene("sad", "伤感", "heart.slash.fill", 0x3A5FC0),
         scene("sport", "运动", "figure.run", 0xFF3B1F),
         scene("sleep", "助眠", "moon.zzz.fill", 0x3B3FD8),
         scene("relax", "放松", "leaf.fill", 0x18A83A),
         scene("happy", "欢快", "sun.max.fill", 0xFF8A00),
         scene("lyrical", "抒情", "music.note", 0xC8662B),
         scene("healing", "治愈", "bandage.fill", 0x00B596),
-        scene("focus", "专注", "target", 0x12799C),
+        scene("focus", "专注", "scope", 0x12799C),
         scene("love", "情歌", "heart.fill", 0xFF3F7F),
         scene("rnb", "R&B", "waveform", 0xC81F9E),
         scene("rain", "下雨天", "cloud.rain.fill", 0x2B6BFF),
