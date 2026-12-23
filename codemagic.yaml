@@ -29,6 +29,8 @@ workflows:
           cp patch/ScriptPlatform+Capabilities.swift coda/Sources/Coda/Core/Plugins/ScriptPlatform+Capabilities.swift
           cp patch/PlaybackQueuePlan.swift coda/Sources/Coda/Core/Player/PlaybackQueuePlan.swift
           cp patch/FMView.swift coda/Sources/Coda/Features/Pages/FMView.swift
+          cp patch/NowPlayingView.swift coda/Sources/Coda/Features/Player/NowPlayingView.swift
+          cp patch/AggregateHomeView.swift coda/Sources/Coda/Features/Home/AggregateHomeView.swift
       - name: Build unsigned iOS IPA
         script: |
           set -e

@@ -30,27 +30,7 @@ struct FMView: View {
 
     /// 「私人漫游 · 当前模式」 — tapping opens the mode picker.
     private var modeHeader: some View {
-        Button {
-            showModePicker = true
-        } label: {
-            HStack(spacing: Theme.Spacing.small) {
-                Image(systemName: player.fmMode.systemImage)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Theme.accent)
-                Text("私人漫游 · \(player.fmMode.name)")
-                    .font(Theme.Typography.body.weight(.semibold))
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, Theme.Spacing.component)
-            .padding(.vertical, Theme.Spacing.small)
-            .background(.primary.opacity(0.06), in: Capsule())
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.pressable)
-        .accessibilityLabel("私人漫游，当前模式\(player.fmMode.name)，点按切换模式")
+        PersonalFMModeCapsule { showModePicker = true }
     }
 
     private var track: Track? {
@@ -229,10 +209,41 @@ struct FMView: View {
     }
 }
 
+/// 「私人漫游 · 当前模式」 capsule — the mode-picker entry point, shared by
+/// the FM page and the now-playing page (the home FM card starts playback
+/// directly, so the player is where most users meet FM).
+struct PersonalFMModeCapsule: View {
+    @EnvironmentObject private var player: PlayerService
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: Theme.Spacing.small) {
+                Image(systemName: player.fmMode.systemImage)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.accent)
+                Text("私人漫游 · \(player.fmMode.name)")
+                    .font(Theme.Typography.body.weight(.semibold))
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, Theme.Spacing.component)
+            .padding(.vertical, Theme.Spacing.small)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay { Capsule().strokeBorder(.primary.opacity(0.12), lineWidth: 0.5) }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.pressable)
+        .accessibilityLabel("私人漫游，当前模式\(player.fmMode.name)，点按切换模式")
+    }
+}
+
 /// The 私人漫游 mode picker: the three primary modes as large cards, then the
 /// scene modes as a grid. Picking a mode switches the queue after the current
 /// song (see `PlayerService.setFMMode`) and closes the sheet.
-private struct PersonalFMModePicker: View {
+struct PersonalFMModePicker: View {
     @EnvironmentObject private var player: PlayerService
     @Environment(\.dismiss) private var dismiss
 
