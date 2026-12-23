@@ -296,10 +296,34 @@ struct ArtistDetailView: View {
         #endif
     }
 
+    /// The artist's real homepage on the platform that issued this ID,
+    /// or nil when that platform (or its artist handle) is unknown.
+    /// Positive IDs are NetEase's own; other platforms' handles live in
+    /// the catalog entry behind the hashed ID. Only platforms with a
+    /// confirmed public artist URL shape get a link.
+    private var artistShareURL: URL? {
+        if artistID > 0 {
+            return URL(string: "https://music.163.com/#/artist?id=\(artistID)")
+        }
+        guard let entry = PlatformCatalogStore.shared.catalog.artists[artistID] else { return nil }
+        let handle = entry.id
+        switch entry.source {
+        case .netease:
+            guard let number = Int(handle), number > 0 else { return nil }
+            return URL(string: "https://music.163.com/#/artist?id=\(number)")
+        case .qq:
+            // QQ singer mids are alphanumeric; anything else is not a mid.
+            guard handle.count >= 10,
+                  handle.allSatisfy({ $0.isLetter || $0.isNumber }) else { return nil }
+            return URL(string: "https://y.qq.com/n/ryqq_v2/singer/\(handle)")
+        default:
+            return nil
+        }
+    }
+
     /// Share button mirroring the system back button: same-size circular
-    /// glass, white icon, aligned in the navigation bar. Artist data has
-    /// no homepage URL field, so this shares the name and avatar image
-    /// rather than inventing a link.
+    /// glass, white icon, aligned in the navigation bar. Shares the name,
+    /// avatar image and, when known, the real homepage link.
     @ViewBuilder
     private func artistShareButton(_ artist: ArtistSummary) -> some View {
         #if os(iOS)
@@ -317,7 +341,7 @@ struct ArtistDetailView: View {
         .accessibilityLabel("分享歌手")
         .accessibilityIdentifier("artistShare")
         #else
-        ShareLink(item: artist.name) {
+        ShareLink(item: artistShareURL?.absoluteString ?? artist.name) {
             Image(systemName: "square.and.arrow.up")
         }
         .accessibilityLabel("分享歌手")
@@ -328,6 +352,7 @@ struct ArtistDetailView: View {
     private func presentArtistShare(_ artist: ArtistSummary) {
         Task { @MainActor in
             var items: [Any] = [artist.name]
+            if let link = artistShareURL { items.append(link) }
             if let url = artist.picUrl?.resizedImageURL(512) {
                 if let image = await ImageCache.shared.image(for: url) {
                     items.append(image)
