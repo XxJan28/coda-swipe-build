@@ -242,7 +242,6 @@ struct IOSMiniPlayerBar: View {
     // back. `frozenTrack` shields the display from the track change that
     // next()/previous() triggers mid-animation.
     @State private var swipeOffset: CGFloat = 0
-    @State private var summaryWidth: CGFloat = 0
     @State private var swipeAxis: SwipeAxis?
     @State private var frozenTrack: Track?
     @State private var previewTrack: Track?
@@ -296,22 +295,16 @@ struct IOSMiniPlayerBar: View {
             .accessibilityLabel(nowPlayingAccessibilityLabel)
             .accessibilityHint("打开正在播放")
 
-            if !presentation.isInline {
-                PlayerTransportButton(icon: "backward.fill", label: "上一首", size: controlIconSize,
-                                      width: controlSize, tint: ink ?? PlayerControlAppearance.barTint, height: controlSize, disabled: player.isFMMode,
-                                      action: { guard !tapSuppressed else { return }; player.previous() })
-                    .transition(presentation.drawsBackground ? .identity : .opacity)
-            }
-
+            // Two controls only (play/pause, next): the summary gets the
+            // room the previous-track button used to take; swiping right
+            // still goes to the previous track.
             PlayerPlayPauseButton(isPlaying: player.isPlaying, isLoading: player.showsPlaybackLoading,
                                   size: controlIconSize, width: controlSize, tint: ink ?? PlayerControlAppearance.barTint,
                                   height: controlSize, action: { guard !tapSuppressed else { return }; player.togglePlayPause() })
 
-            if !presentation.isInline {
-                PlayerTransportButton(icon: "forward.fill", label: "下一首", size: controlIconSize,
-                                      width: controlSize, tint: ink ?? PlayerControlAppearance.barTint, height: controlSize, action: { guard !tapSuppressed else { return }; player.next() })
-                    .transition(presentation.drawsBackground ? .identity : .opacity)
-            }
+            PlayerTransportButton(icon: "forward.fill", label: "下一首", size: controlIconSize,
+                                  width: controlSize, tint: ink ?? PlayerControlAppearance.barTint, height: controlSize, action: { guard !tapSuppressed else { return }; player.next() })
+                .transition(presentation.drawsBackground ? .identity : .opacity)
         }
         .padding(.horizontal, presentation.isInline ? 8 : 12)
         .padding(.vertical, presentation.isInline ? 3 : 6)
@@ -320,12 +313,10 @@ struct IOSMiniPlayerBar: View {
 
     private var tapSuppressed: Bool { Date() < suppressTapUntil }
 
-    /// Width of the paging text area (summary minus artwork and spacing);
-    /// the artwork itself stays put and only cross-fades, Apple Music-style.
-    private var pageWidth: CGFloat {
-        let spacing: CGFloat = presentation.isInline ? 8 : 10
-        return summaryWidth > 0 ? max(summaryWidth - artworkSize - spacing, 1) : 240
-    }
+    /// Width of the paging text area, measured on the text container
+    /// itself so one page is exactly one container wide.
+    @State private var textWidth: CGFloat = 0
+    private var pageWidth: CGFloat { textWidth > 0 ? textWidth : 240 }
 
     /// Cross-fade progress for the swipe: 0 at rest, 1 once the adjacent
     /// page has fully taken over. Derived from `swipeOffset`, so the drag,
@@ -336,8 +327,9 @@ struct IOSMiniPlayerBar: View {
 
     /// Apple Music-style paging: the artwork stays in place and cross-fades
     /// (current 1→0, adjacent 0→1 with drag progress), while the title and
-    /// artist form a two-page strip that tracks the finger and fades as it
-    /// goes, edges dissolving mid-swipe. At rest everything is fully opaque.
+    /// artist form a horizontal paging strip — the outgoing page slides
+    /// out as the incoming page slides in, both fully fading through zero
+    /// so nothing ghosts at rest. At rest everything is fully opaque.
     private var pagingSummary: some View {
         HStack(spacing: presentation.isInline ? 8 : 10) {
             ZStack {
@@ -348,39 +340,35 @@ struct IOSMiniPlayerBar: View {
                         .opacity(Double(swipeProgress))
                 }
             }
+            .frame(width: artworkSize, height: artworkSize)
 
-            ZStack(alignment: .leading) {
-                textSummary(track: frozenTrack ?? player.currentTrack)
-                    .opacity(1 - 0.75 * Double(swipeProgress))
-                    .offset(x: swipeOffset)
-                if let previewTrack, swipeOffset != 0 {
-                    textSummary(track: previewTrack)
-                        .opacity(0.25 + 0.75 * Double(swipeProgress))
-                        .offset(x: swipeOffset + (swipeOffset < 0 ? pageWidth : -pageWidth))
+            GeometryReader { geo in
+                let width = max(geo.size.width, 1)
+                HStack(spacing: 0) {
+                    textPage(track: previewTrack, width: width)
+                        .opacity(swipeOffset > 0 ? Double(swipeProgress) : 0)
+                    textPage(track: frozenTrack ?? player.currentTrack, width: width)
+                        .opacity(1 - Double(swipeProgress))
+                    textPage(track: previewTrack, width: width)
+                        .opacity(swipeOffset < 0 ? Double(swipeProgress) : 0)
                 }
+                .offset(x: -width + swipeOffset)
+                .onAppear { textWidth = width }
+                .onChange(of: width) { textWidth = $0 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: artworkSize)
             .clipped()
-            .mask(
-                LinearGradient(
-                    stops: [
-                        .init(color: .black.opacity(1 - 0.9 * Double(swipeProgress)), location: 0),
-                        .init(color: .black, location: 0.12),
-                        .init(color: .black, location: 0.88),
-                        .init(color: .black.opacity(1 - 0.9 * Double(swipeProgress)), location: 1),
-                    ],
-                    startPoint: .leading, endPoint: .trailing)
-            )
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            GeometryReader { geo in
-                Color.clear
-                    .onAppear { summaryWidth = geo.size.width }
-                    .onChange(of: geo.size.width) { summaryWidth = $0 }
-            }
-        )
         .contentShape(Rectangle())
+    }
+
+    /// One fixed-width page of the paging strip. The explicit width (not
+    /// maxWidth) is what keeps pages from overlapping or truncating
+    /// mid-slide: each page is exactly one container wide.
+    private func textPage(track: Track?, width: CGFloat) -> some View {
+        textSummary(track: track)
+            .frame(width: width, height: artworkSize, alignment: .leading)
     }
 
     /// The track a swipe in this direction would land on, mirroring
@@ -511,20 +499,21 @@ struct IOSMiniPlayerBar: View {
         swipeGeneration += 1
         let generation = swipeGeneration
         isSettlingSwipe = true
-        if committed {
-            withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
-                swipeOffset = goNext ? -pageWidth : pageWidth
-            }
-            if goNext { player.next() } else { player.previous() }
-        } else {
-            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                swipeOffset = 0
-            }
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+        // Carry the finger's velocity into the spring so the page keeps
+        // moving instead of restarting from rest (the old fixed spring
+        // read as a hard cut).
+        let velocity = Double((value.predictedEndTranslation.width - width) / pageWidth) * 2
+        let settle = Animation.interpolatingSpring(
+            mass: 1, stiffness: 260, damping: 30,
+            initialVelocity: min(max(velocity, -6), 6))
+        let target: CGFloat = committed ? (goNext ? -pageWidth : pageWidth) : 0
+        let finish = { [self] in
             guard generation == swipeGeneration else { return }
             isSettlingSwipe = false
             if committed {
+                // The incoming page is exactly in place and fully opaque;
+                // swapping it for the real current track at offset 0 is
+                // frame-identical, so no visible jump.
                 var transaction = Transaction()
                 transaction.disablesAnimations = true
                 withTransaction(transaction) { swipeOffset = 0 }
@@ -542,6 +531,25 @@ struct IOSMiniPlayerBar: View {
             } else {
                 frozenTrack = nil
                 previewTrack = nil
+            }
+        }
+        if #available(iOS 17.0, macOS 14.0, *) {
+            withAnimation(settle, completionCriteria: .logicallyComplete) {
+                swipeOffset = target
+            } completion: {
+                finish()
+            }
+        } else {
+            withAnimation(settle) { swipeOffset = target }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { finish() }
+        }
+        if committed {
+            // Let the paging animation get going before next()/previous()
+            // starts source resolution and metadata work on the main
+            // thread; 120ms is inaudible next to stream buffering.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                guard generation == swipeGeneration else { return }
+                if goNext { player.next() } else { player.previous() }
             }
         }
     }
