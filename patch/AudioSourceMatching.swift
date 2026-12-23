@@ -67,7 +67,7 @@ actor AudioSourceMatchCache {
     private var entries: [Key: (expiry: Date, task: Task<ProviderSong?, Error>)] = [:]
 
     func song(_ source: AudioSourceID, _ query: AudioSourceQuery,
-              search: @Sendable () async throws -> [ProviderSong]) async throws -> ProviderSong? {
+              search: @escaping @Sendable () async throws -> [ProviderSong]) async throws -> ProviderSong? {
         let key = Key(source: source, query: query)
         let now = Date()
         if entries.count > 300 { entries = entries.filter { $0.value.expiry > now } }
