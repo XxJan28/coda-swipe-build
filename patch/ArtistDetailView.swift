@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import ImageIO
 import Vision
 #if os(iOS)
@@ -143,13 +144,22 @@ struct ArtistDetailView: View {
             // while a fresh lookup streams as soon as it matches.
             // Cancellation (artist changed) drops the result, never
             // the download.
-            if motionVideoArtistName != artist.name { motionVideoURL = nil }
+            if motionVideoArtistName != artist.name {
+                // Switching artists is the only thing that changes
+                // the video. Seed a viewed artist's cached file
+                // synchronously so it plays at once on re-entry,
+                // with no static-photo wait for the lookup task.
+                motionVideoURL = ArtistMotionStore.shared.cached(name: artist.name)
+                motionVideoArtistName = motionVideoURL == nil ? nil : artist.name
+            }
             let force = motionForceLookup
             motionForceLookup = false
             let found = await ArtistMotionStore.shared.video(
                 name: artist.name, aliases: artist.alias, force: force)
             guard !Task.isCancelled else { return }
             motionAttemptedName = artist.name
+            // Empty/failed re-lookup never deletes a video that
+            // already appeared for this artist.
             guard let found else { return }
             motionVideoURL = found
             motionVideoArtistName = artist.name
@@ -913,6 +923,7 @@ private struct ArtistImmersiveHero<Actions: View>: View {
     @State private var frozenPageColor: Color?
     @State private var frozenMotionVideoURL: URL?
     @State private var lowPowerMode = false
+    @State private var constrainedNetwork = false
     @Environment(\.scenePhase) private var scenePhase
     @State private var pendingLayoutURL: URL?
     @State private var pendingLayout: ArtistHeroPhotoLayout?
@@ -929,7 +940,7 @@ private struct ArtistImmersiveHero<Actions: View>: View {
     private var effectiveMotionVideoURL: URL? {
         // Reduce Motion / Low Power keep the still photo; both are
         // system states, logged in the lookup path when they bite.
-        guard !reduceMotion, !lowPowerMode else { return nil }
+        guard !reduceMotion, !lowPowerMode, !constrainedNetwork else { return nil }
         return isPulling ? frozenMotionVideoURL : motionVideoURL
     }
     private var currentLayout: ArtistHeroPhotoLayout? {
@@ -977,7 +988,8 @@ private struct ArtistImmersiveHero<Actions: View>: View {
                 // bottom edge stays exactly at the hero's bottom.
                 ArtistHeroPhoto(picUrl: effectivePicUrl,
                                 motionVideoURL: effectiveMotionVideoURL,
-                                videoPlaying: scenePhase == .active,
+                                videoPlaying: scenePhase == .active
+                                    && geometry.frame(in: .global).maxY > 0,
                                 metrics: metrics,
                                 pageColor: effectivePageColor,
                                 reduceTransparency: reduceTransparency)
@@ -1093,6 +1105,11 @@ private struct ArtistImmersiveHero<Actions: View>: View {
         .onReceive(NotificationCenter.default.publisher(
             for: .NSProcessInfoPowerStateDidChange)) { _ in
             lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
+        // Low Data Mode: keep the still photo (the cached video
+        // itself is retained, it just does not play).
+        .onReceive(DownloadManager.shared.$network.map(\.constrained).removeDuplicates()) {
+            constrainedNetwork = $0
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("artistImmersiveHero")
