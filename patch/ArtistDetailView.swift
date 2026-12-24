@@ -212,12 +212,46 @@ struct ArtistDetailView: View {
         let binding = MusicProviderContext.shared.authenticationKey
         if authentication != binding {
             authentication = binding; isFollowed = false; similar = []
+            artist = nil; hotSongs = []
             albumPages.replace([], hasMore: false)
         }
         let key = "\(artistID):\(binding ?? "guest"):\(account.libraryRevision)"
         guard let ticket = refreshGate.begin(key: key, lifetime: 300, force: force) else { return }
         var success = false
-        albumPages.invalidate()
+        // Already showing this artist (panel tick / foreground): keep
+        // the page as it is, only re-verify the live follow state.
+        if let artist, !force {
+            isLoadingFollow = true
+            await refreshFollowState(artistName: artist.name, followedHint: artist.followed,
+                                     ticket: ticket, binding: binding, force: false)
+            success = refreshGate.accepts(ticket) && binding == MusicProviderContext.shared.authenticationKey
+            if refreshGate.isCurrent(ticket) { isLoading = false; isLoadingFollow = false }
+            refreshGate.finish(ticket, success: success)
+            return
+        }
+        // Local snapshot first: a viewed artist opens instantly from
+        // disk (page data; hero image and motion video already have
+        // their own disk caches). It is refreshed in the background
+        // only once it is a month old, and that refresh is saved for
+        // the next visit instead of swapping content under the user.
+        // Pull-to-refresh (force) always fetches and applies at once.
+        let cacheKey = "\(provider.rawValue)-\(artistID)"
+        let snapshot = artist == nil ? await ArtistPageCache.load(key: cacheKey) : nil
+        guard refreshGate.accepts(ticket), binding == MusicProviderContext.shared.authenticationKey else { return }
+        var showingSnapshot = false
+        if let snapshot {
+            artist = snapshot.artistSummary
+            hotSongs = snapshot.hotSongs
+            albumPages.replace(snapshot.albumSummaries, hasMore: snapshot.albumsHasMore)
+            similar = snapshot.similarSummaries
+            // Follow state is live, never from the snapshot: seed from
+            // the account's current liked list, then verify below.
+            isFollowed = account.likedArtists.contains { $0.id == artistID }
+            showingSnapshot = true
+            RunLog.info(.playback, "歌手页缓存命中（\(snapshot.artist.name)，\(Int(Date().timeIntervalSince(snapshot.savedAt) / 86_400)) 天前）")
+        } else {
+            albumPages.invalidate()
+        }
         isLoading = artist == nil
         isLoadingFollow = true
         defer {
@@ -225,46 +259,94 @@ struct ArtistDetailView: View {
             refreshGate.finish(ticket, success: success)
         }
         errorMessage = nil
+        let snapshotFresh = snapshot.map { Date().timeIntervalSince($0.savedAt) < ArtistPageCache.lifetime } ?? false
+        if showingSnapshot && snapshotFresh && !force {
+            // Fresh enough: no page fetch at all, only the live
+            // follow check so the button never shows stale state.
+            await refreshFollowState(artistName: snapshot?.artist.name ?? "", followedHint: false,
+                                     ticket: ticket, binding: binding, force: false)
+            success = refreshGate.accepts(ticket) && binding == MusicProviderContext.shared.authenticationKey
+            return
+        }
+        // Stale snapshot: fetch in the background and save for next
+        // time; the page on screen stays as it is.
+        let applyFresh = !showingSnapshot || force
         do {
             let response = try await MusicLibrary.artist(id: artistID)
             guard refreshGate.accepts(ticket), binding == MusicProviderContext.shared.authenticationKey else { return }
-            artist = response.artist
-            hotSongs = response.hotSongs
-            isFollowed = response.artist.followed || account.likedArtists.contains { $0.id == artistID }
-            isLoading = false
-
-            if let following = provider.platform as? any PlatformArtistFollowState, account.isLoggedIn(on: provider) {
-                let followed = try? await MusicProviderContext.scope(provider) { try await following.isArtistFollowed(id: artistID) }
-                guard refreshGate.accepts(ticket), binding == MusicProviderContext.shared.authenticationKey else { return }
-                if let followed { isFollowed = followed }
-            } else if provider == account.provider, account.isLoggedIn {
-                await account.refreshSublists(force: force)
-                guard refreshGate.accepts(ticket), binding == MusicProviderContext.shared.authenticationKey else { return }
-                isFollowed = account.likedArtists.contains {
-                    $0.id == artistID || (provider.descriptor.followsArtistsByName && $0.name == response.artist.name)
-                } || response.artist.followed
+            if applyFresh {
+                artist = response.artist
+                hotSongs = response.hotSongs
+                isFollowed = response.artist.followed || account.likedArtists.contains { $0.id == artistID }
+                isLoading = false
             }
+
+            await refreshFollowState(artistName: response.artist.name, followedHint: response.artist.followed,
+                                     ticket: ticket, binding: binding, force: force)
+            guard refreshGate.accepts(ticket), binding == MusicProviderContext.shared.authenticationKey else { return }
             isLoadingFollow = false
 
+            var fetchedAlbums: [AlbumSummary]?
+            var fetchedAlbumsHasMore = false
             do {
                 let result = try await MusicLibrary.artistAlbums(id: artistID, limit: 60)
                 guard refreshGate.accepts(ticket), binding == MusicProviderContext.shared.authenticationKey else { return }
-                albumPages.replace(result.hotAlbums, hasMore: result.more ?? (result.hotAlbums.count == 60))
+                fetchedAlbums = result.hotAlbums
+                fetchedAlbumsHasMore = result.more ?? (result.hotAlbums.count == 60)
+                if applyFresh { albumPages.replace(result.hotAlbums, hasMore: fetchedAlbumsHasMore) }
             }
-            catch { errorMessage = error.localizedDescription }
+            catch { if applyFresh { errorMessage = error.localizedDescription } }
+            var fetchedSimilar: [ArtistSummary]?
             if account.isLoggedIn(on: provider) && provider.supports(.similarArtists) {
                 if let result = try? await MusicLibrary.similarArtists(id: artistID) {
                     guard refreshGate.accepts(ticket), binding == MusicProviderContext.shared.authenticationKey else { return }
                     var seen = Set<Int>()
-                    similar = result.filter { seen.insert($0.id).inserted }
+                    fetchedSimilar = result.filter { seen.insert($0.id).inserted }
+                    if applyFresh, let fetchedSimilar { similar = fetchedSimilar }
                 }
-            } else { similar = [] }
+            } else if applyFresh { similar = [] }
+            // Only a complete page (artist + albums) replaces the
+            // snapshot; a partial failure keeps the old one intact.
+            if let fetchedAlbums {
+                let fresh = ArtistPageSnapshot(
+                    savedAt: Date(),
+                    artist: .init(response.artist),
+                    hotSongs: response.hotSongs,
+                    albums: fetchedAlbums.map(ArtistPageSnapshot.Album.init),
+                    albumsHasMore: fetchedAlbumsHasMore,
+                    similar: (fetchedSimilar ?? snapshot?.similarSummaries ?? []).map(ArtistPageSnapshot.Artist.init))
+                await ArtistPageCache.save(fresh, key: cacheKey)
+                if !applyFresh {
+                    RunLog.info(.playback, "歌手页缓存已后台更新（\(response.artist.name)，下次打开生效）")
+                }
+            }
             success = refreshGate.accepts(ticket) && binding == MusicProviderContext.shared.authenticationKey
         } catch {
             guard refreshGate.accepts(ticket), binding == MusicProviderContext.shared.authenticationKey else { return }
             isLoading = false
-            errorMessage = error.localizedDescription
+            // A snapshot is already on screen; a failed background
+            // refresh stays silent instead of covering it with an error.
+            if !showingSnapshot { errorMessage = error.localizedDescription }
         }
+    }
+
+    /// Follow state always comes from the live account, never from
+    /// the page snapshot.
+    private func refreshFollowState(artistName: String, followedHint: Bool,
+                                    ticket: PanelRefreshGate.Ticket, binding: String?,
+                                    force: Bool) async {
+        if let following = provider.platform as? any PlatformArtistFollowState, account.isLoggedIn(on: provider) {
+            let followed = try? await MusicProviderContext.scope(provider) { try await following.isArtistFollowed(id: artistID) }
+            guard refreshGate.accepts(ticket), binding == MusicProviderContext.shared.authenticationKey else { return }
+            if let followed { isFollowed = followed }
+        } else if provider == account.provider, account.isLoggedIn {
+            await account.refreshSublists(force: force)
+            guard refreshGate.accepts(ticket), binding == MusicProviderContext.shared.authenticationKey else { return }
+            isFollowed = account.likedArtists.contains {
+                $0.id == artistID || (provider.descriptor.followsArtistsByName && $0.name == artistName)
+            } || followedHint
+        }
+        isLoadingFollow = false
     }
 
     @ViewBuilder
@@ -1585,5 +1667,132 @@ actor ArtistHeroFaceProvider {
         #else
         return .up
         #endif
+    }
+}
+
+// MARK: - Artist page snapshot cache
+
+/// One viewed artist page on disk: artist, hot songs, first album
+/// page and similar artists. Follow/playback state is deliberately
+/// absent — those always come from the live account/player.
+/// `ArtistSummary`/`AlbumSummary` are decode-only models, so the
+/// snapshot mirrors their fields in its own Codable shapes.
+struct ArtistPageSnapshot: Codable {
+    struct Artist: Codable {
+        var id: Int
+        var name: String
+        var picUrl: String?
+        var albumSize: Int
+        var musicSize: Int
+        var briefDesc: String?
+        var alias: [String]
+
+        init(_ artist: ArtistSummary) {
+            id = artist.id; name = artist.name; picUrl = artist.picUrl
+            albumSize = artist.albumSize; musicSize = artist.musicSize
+            briefDesc = artist.briefDesc; alias = artist.alias
+        }
+
+        var summary: ArtistSummary {
+            ArtistSummary(id: id, name: name, picUrl: picUrl, albumSize: albumSize,
+                          musicSize: musicSize, briefDesc: briefDesc, alias: alias,
+                          followed: false)
+        }
+    }
+
+    struct Album: Codable {
+        var id: Int
+        var name: String
+        var picUrl: String?
+        var artistName: String
+        var publishTime: Int
+        var size: Int
+        var subType: String?
+        var alias: [String]
+
+        init(_ album: AlbumSummary) {
+            id = album.id; name = album.name; picUrl = album.picUrl
+            artistName = album.artistName; publishTime = album.publishTime
+            size = album.size; subType = album.subType; alias = album.alias
+        }
+
+        var summary: AlbumSummary {
+            AlbumSummary(id: id, name: name, picUrl: picUrl, artistName: artistName,
+                         publishTime: publishTime, size: size, subType: subType, alias: alias)
+        }
+    }
+
+    var savedAt: Date
+    var artist: Artist
+    var hotSongs: [Track]
+    var albums: [Album]
+    var albumsHasMore: Bool
+    var similar: [Artist]
+
+    var artistSummary: ArtistSummary { artist.summary }
+    var albumSummaries: [AlbumSummary] { albums.map(\.summary) }
+    var similarSummaries: [ArtistSummary] { similar.map(\.summary) }
+}
+
+/// Disk store for artist page snapshots, one JSON file per artist.
+/// A snapshot is served as-is for a month; after that the page still
+/// opens from disk and refreshes in the background for next time.
+/// Bounded by count and bytes, oldest-accessed evicted first (the
+/// hero image and motion video keep their own larger disk caches).
+enum ArtistPageCache {
+    /// One month, per the user's chosen refresh cadence.
+    static let lifetime: TimeInterval = 30 * 86_400
+    static let maximumCount = 60
+    static let maximumBytes: Int64 = 24 * 1_024 * 1_024
+
+    private static var directory: URL { CodaDirectories.caches("ArtistPages") }
+
+    private static func fileURL(key: String) -> URL {
+        let safe = key.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? Character($0) : "-" }
+        return directory.appendingPathComponent(String(safe) + ".json")
+    }
+
+    static func load(key: String) async -> ArtistPageSnapshot? {
+        let url = fileURL(key: key)
+        return await Task.detached(priority: .userInitiated) {
+            guard let data = try? Data(contentsOf: url),
+                  let snapshot = try? JSONDecoder().decode(ArtistPageSnapshot.self, from: data)
+            else { return nil }
+            // Touch for LRU: last access, not save time, decides eviction.
+            try? FileManager.default.setAttributes(
+                [.modificationDate: Date()], ofItemAtPath: url.path)
+            return snapshot
+        }.value
+    }
+
+    static func save(_ snapshot: ArtistPageSnapshot, key: String) async {
+        let url = fileURL(key: key)
+        await Task.detached(priority: .utility) {
+            guard let data = try? JSONEncoder().encode(snapshot) else { return }
+            try? data.write(to: url, options: .atomic)
+            trim()
+        }.value
+    }
+
+    /// Evict least-recently-accessed snapshots until both caps hold.
+    private static func trim() {
+        let manager = FileManager.default
+        guard let files = try? manager.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey])
+        else { return }
+        var entries: [(url: URL, size: Int64, accessed: Date)] = files.compactMap { url in
+            guard url.pathExtension == "json",
+                  let values = try? url.resourceValues(
+                    forKeys: [.fileSizeKey, .contentModificationDateKey])
+            else { return nil }
+            return (url, Int64(values.fileSize ?? 0), values.contentModificationDate ?? .distantPast)
+        }
+        entries.sort { $0.accessed < $1.accessed }
+        var bytes = entries.reduce(Int64(0)) { $0 + $1.size }
+        while entries.count > maximumCount || bytes > maximumBytes, let oldest = entries.first {
+            try? manager.removeItem(at: oldest.url)
+            bytes -= oldest.size
+            entries.removeFirst()
+        }
     }
 }
