@@ -22,6 +22,7 @@ jobs:
       - name: Apply patch
         run: |
           cp patch/GlassTabBar.swift coda/Sources/Coda/Features/GlassTabBar.swift
+          cp patch/ScenePreservingScrollView.swift coda/Sources/Coda/Features/Shared/ScenePreservingScrollView.swift
           cp patch/QueuePrefetcher.swift coda/Sources/Coda/Core/Player/QueuePrefetcher.swift
           cp patch/PlayerService.swift coda/Sources/Coda/Core/Player/PlayerService.swift
           cp patch/PlaybackSourceResolver.swift coda/Sources/Coda/Core/Player/PlaybackSourceResolver.swift
