@@ -763,8 +763,19 @@ private struct ArtistImmersiveHero<Actions: View>: View {
             // Overscroll only: pulling down moves the hero's top below
             // y=0 (minY > 0); scrolling up makes minY negative and must
             // not stretch anything (that was the old up-scroll bounce).
-            let pull = min(max(0, geometry.frame(in: .global).minY),
-                           metrics.heroHeight * 0.6)
+            // Damped pull: tanh gives a smooth asymptote instead of
+            // the old hard cap, where the stretch stopped dead at
+            // maximum pull while the scroll kept moving (a visible
+            // hitch, then the photo's top edge dropped below the
+            // screen top and showed a gap). The photo layer is
+            // offset by the RAW pull so its top always covers the
+            // screen top; only the scale (and name parallax) use
+            // the damped value. The small shortfall lands at the
+            // hero's bottom, where the layer is already solid page
+            // color over the same-colored page background.
+            let pullRaw = max(0, geometry.frame(in: .global).minY)
+            let pullCap = metrics.heroHeight * 0.9
+            let pull = pullCap * CGFloat(tanh(Double(pullRaw / pullCap)))
             let local = ArtistHeroMetrics.make(width: geometry.size.width,
                                                viewportHeight: viewportHeight,
                                                layout: currentLayout)
@@ -782,7 +793,7 @@ private struct ArtistImmersiveHero<Actions: View>: View {
                     .equatable()
                     .scaleEffect((local.heroHeight + pull) / local.heroHeight,
                                  anchor: .top)
-                    .offset(y: -pull)
+                    .offset(y: -pullRaw)
 
                 VStack(spacing: 18) {
                     Text(artist.name)
