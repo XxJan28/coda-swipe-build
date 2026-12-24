@@ -1067,6 +1067,15 @@ struct ArtistHeroMetrics: Equatable {
             photoWidth = capped
         }
 
+        // Coverage invariant: the foreground photo always spans at
+        // least the full container width (wide group fit is exactly
+        // width, centered). A narrower photo is what left the
+        // right-hand blur strip; never let stale aspect data do it.
+        if photoWidth < width {
+            photoHeight *= width / photoWidth
+            photoWidth = width
+        }
+
         // Horizontal: center the face union (or photo center).
         let focusX = union.map { CGFloat($0.centerX) } ?? 0.5
         var offsetX = width / 2 - focusX * photoWidth
@@ -1164,7 +1173,8 @@ private struct ArtistHeroPhoto: View, Equatable {
                 // photo. Darkened and faded out well before the name
                 // so a bright photo can't bloom into a white fog band.
                 CachedAsyncImage(url: smallURL, animated: false,
-                                 contentMode: .fill, alignment: .top) {
+                                 contentMode: .fill, alignment: .top,
+                                 fillsFrame: true) {
                     LinearGradient(colors: [Theme.accentDeep, Theme.accent],
                                    startPoint: .topLeading, endPoint: .bottomTrailing)
                 }
@@ -1244,6 +1254,18 @@ private struct ArtistHeroPhoto: View, Equatable {
     /// Foreground photo plus its narrow progressive-blur band, both
     /// clipped to the photo area and alpha-faded at its bottom.
     private func foregroundLayer(url: URL?, smallURL: URL?) -> some View {
+        // Full-width, fixed-height container owns the size; the
+        // photo fills it (scaledToFill via ArtistHeroFillImage,
+        // face offset clamped inside the overflow) and overflow
+        // is clipped — left/right edges can never fall short.
+        Color.clear
+            .frame(width: metrics.width, height: metrics.photoAreaHeight)
+            .overlay(alignment: .topLeading) { foregroundContent(url: url, smallURL: smallURL) }
+            .clipped()
+            .mask { verticalFadeMask }
+    }
+
+    private func foregroundContent(url: URL?, smallURL: URL?) -> some View {
         ZStack(alignment: .topLeading) {
             ArtistHeroFillImage(url: url, width: metrics.photoWidth,
                                 height: metrics.photoHeight)
@@ -1277,11 +1299,8 @@ private struct ArtistHeroPhoto: View, Equatable {
         // overflow on top of photoOffsetX — the right side then
         // ended inside the screen as a vertical seam with a blur
         // strip beside it (EXO-KASE). Offset math assumes the
-        // photo's left edge is measured from the container's left.
-        .frame(width: metrics.width, height: metrics.photoAreaHeight,
-               alignment: .topLeading)
-        .clipped()
-        .mask { verticalFadeMask }
+        // photo's left edge is measured from the container's left,
+        // and the container above clips to the full screen width.
     }
 
     /// Alpha fade over the photo area's bottom edge. Reduce

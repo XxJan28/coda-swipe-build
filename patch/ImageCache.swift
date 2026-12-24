@@ -466,17 +466,22 @@ struct CachedAsyncImage<Placeholder: View>: View {
     var animated: Bool = true
     var contentMode: ContentMode = .fill
     var alignment: Alignment = .center
+    /// Fill the frame the caller gives this view, centered and
+    /// clipped — for hero containers that must never show a seam.
+    /// Off by default so existing callers keep their sizing.
+    var fillsFrame: Bool = false
     @ViewBuilder var placeholder: () -> Placeholder
 
     @State private var imageState: CachedImageState
 
     init(url: URL?, animated: Bool = true, contentMode: ContentMode = .fill,
-         alignment: Alignment = .center,
+         alignment: Alignment = .center, fillsFrame: Bool = false,
          @ViewBuilder placeholder: @escaping () -> Placeholder) {
         self.url = url
         self.animated = animated
         self.contentMode = contentMode
         self.alignment = alignment
+        self.fillsFrame = fillsFrame
         self.placeholder = placeholder
         // Seed from the in-memory cache so a re-created view (e.g. the iOS 26
         // tab-bar accessory rebuilt on a tab switch, #46) shows already-decoded
@@ -489,17 +494,35 @@ struct CachedAsyncImage<Placeholder: View>: View {
         // A reused row keeps its State. Resolve an already decoded cover
         // synchronously when the URL changes, before the new task runs.
         let image = imageState.image(for: url) ?? url.flatMap({ ImageCache.shared.cachedImage(for: $0) })
-        ZStack(alignment: alignment) {
-            // Without a crossfade the placeholder is fully covered once the
-            // cover is present; skip drawing it under every scrolling row.
-            if image == nil || animated {
-                placeholder()
-            }
-            if let image {
-                Image(platformImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: contentMode)
-                    .transition(animated ? .opacity.animation(.easeIn(duration: 0.22)) : .identity)
+        if fillsFrame {
+            // Container owns the size; the image fills it centered
+            // (scaledToFill on the Image itself, not on this view)
+            // and overflow is clipped, so no edge can fall short.
+            Color.clear
+                .overlay {
+                    if let image {
+                        Image(platformImage: image)
+                            .resizable()
+                            .scaledToFill()
+                            .transition(animated ? .opacity.animation(.easeIn(duration: 0.22)) : .identity)
+                    } else {
+                        placeholder()
+                    }
+                }
+                .clipped()
+        } else {
+            ZStack(alignment: alignment) {
+                // Without a crossfade the placeholder is fully covered once the
+                // cover is present; skip drawing it under every scrolling row.
+                if image == nil || animated {
+                    placeholder()
+                }
+                if let image {
+                    Image(platformImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: contentMode)
+                        .transition(animated ? .opacity.animation(.easeIn(duration: 0.22)) : .identity)
+                }
             }
         }
         .task(id: url) {
@@ -536,8 +559,8 @@ struct DefaultCachedImagePlaceholder: View {
 
 extension CachedAsyncImage where Placeholder == DefaultCachedImagePlaceholder {
     /// Default placeholder: a quiet neutral fill with a music note.
-    init(url: URL?, animated: Bool = true) {
-        self.init(url: url, animated: animated) {
+    init(url: URL?, animated: Bool = true, fillsFrame: Bool = false) {
+        self.init(url: url, animated: animated, fillsFrame: fillsFrame) {
             DefaultCachedImagePlaceholder()
         }
     }

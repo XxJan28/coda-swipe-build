@@ -53,6 +53,23 @@ import Testing
             #expect(m.photoOffsetX + m.photoWidth >= 390)
         }
     }
+    @Test func wideLandscapeSingleCoversBothEdges() {
+        // A landscape artist photo (the old wideArtwork priority)
+        // must still cover left and right with no blur strip.
+        for faceX in [0.0, 0.45, 0.9] {
+            let face = ArtistHeroFaceRect(x: faceX, y: 0.2, width: 0.1, height: 0.3)
+            let m = ArtistHeroMetrics.make(width: 390, layout: layout(r: 2.0, faces: [face]))
+            #expect(m.photoWidth >= 390)
+            #expect(m.photoOffsetX <= 0)
+            #expect(m.photoOffsetX + m.photoWidth >= 390)
+            #expect(!m.featherSides)
+        }
+        // Low-res landscape likewise never shrinks below screen width.
+        let m = ArtistHeroMetrics.make(width: 390,
+            layout: layout(r: 2.0, px: CGSize(width: 300, height: 150)))
+        #expect(m.photoWidth >= 390)
+        #expect(m.photoOffsetX + m.photoWidth >= 390)
+    }
     @Test func pullStretchRubberBand() {
         let h: CGFloat = 564
         #expect(ArtistHeroMetrics.pullStretch(pull: 0, heroHeight: h) == 0)

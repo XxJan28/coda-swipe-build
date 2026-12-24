@@ -37,4 +37,21 @@ struct AppleArtworkTests {
             == "https://is1-ssl.mzstatic.com/image/thumb/a/1200x1200bb.jpg")
         #expect(AppleArtworkResolver.artistArtworkURL(inPage: page, artistID: 1) == nil)
     }
+
+    @Test func artistArtworkPrefersSquareArtworkOverWide() {
+        // wideArtwork is a landscape banner; the square identity
+        // photo must win or the hero shows a right-hand blur strip.
+        let page = """
+        <html><script id="serialized-server-data">[{"data":{"sections":[{"items":[
+        {"contentDescriptor":{"kind":"artist","identifiers":{"storeAdamID":"42"}},
+         "wideArtwork":{"dictionary":{"width":3000,"height":1500,"url":"https://is1-ssl.mzstatic.com/image/thumb/wide/{w}x{h}{c}.{f}"}},
+         "artwork":{"dictionary":{"width":2000,"height":2000,"url":"https://is1-ssl.mzstatic.com/image/thumb/square/{w}x{h}{c}.{f}"}},
+         "circleArtwork":{"dictionary":{"width":2000,"height":2000,"url":"https://is1-ssl.mzstatic.com/image/thumb/circle/{w}x{h}{c}.{f}"}}}
+        ]}]}}]</script></html>
+        """
+        #expect(AppleArtworkResolver.artistArtworkURL(inPage: page, artistID: 42)
+            == "https://is1-ssl.mzstatic.com/image/thumb/square/1200x1200bb.jpg")
+        // v2 cache: URLs cached under the old priority are dropped.
+        #expect(AppleArtworkResolver.indexFileName == "apple-artwork-index-v2.json")
+    }
 }

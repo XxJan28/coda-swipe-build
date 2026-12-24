@@ -22,6 +22,9 @@ actor AppleArtworkResolver {
         var checkedAt: Date
     }
 
+    /// v2: field priority changed to artwork-first; old cached
+    /// wideArtwork URLs must not survive the change.
+    static let indexFileName = "apple-artwork-index-v2.json"
     private static let positiveLifetime: TimeInterval = 30 * 86_400
     private static let negativeLifetime: TimeInterval = 7 * 86_400
     private static let failureLifetime: TimeInterval = 5 * 60
@@ -35,7 +38,7 @@ actor AppleArtworkResolver {
     init(session: URLSession = AppleArtworkResolver.defaultSession,
          directory: URL = CodaPaths.networkCache) {
         self.session = session
-        indexURL = directory.appendingPathComponent("apple-artwork-index.json")
+        indexURL = directory.appendingPathComponent(Self.indexFileName)
         entries = (try? JSONDecoder().decode([String: Entry].self,
                                              from: Data(contentsOf: indexURL))) ?? [:]
     }
@@ -167,8 +170,10 @@ actor AppleArtworkResolver {
         return artistArtworkURL(inPage: String(decoding: data, as: UTF8.self), artistID: id)
     }
 
-    /// The artist header's artwork template from the page's embedded data,
-    /// preferring the wide crop Apple made for artist pages.
+    /// The artist header's artwork template from the page's embedded data.
+    /// `artwork` first: it is the square identity photo Apple Music
+    /// itself crops for the artist page; `wideArtwork`, when present,
+    /// is a landscape banner that leaves a blur strip in the hero.
     static func artistArtworkURL(inPage html: String, artistID: Int) -> String? {
         guard let marker = html.range(of: "id=\"serialized-server-data\""),
               let open = html.range(of: ">", range: marker.upperBound..<html.endIndex),
@@ -183,8 +188,13 @@ actor AppleArtworkResolver {
                   descriptor["kind"] as? String == "artist",
                   (descriptor["identifiers"] as? Object)?["storeAdamID"] as? String == String(artistID)
             else { continue }
-            for field in ["wideArtwork", "artwork", "circleArtwork"] {
-                if let template = ((item[field] as? Object)?["dictionary"] as? Object)?["url"] as? String,
+            for field in ["artwork", "wideArtwork", "circleArtwork"] {
+                let dictionary = (item[field] as? Object)?["dictionary"] as? Object
+                // Log each field's real size so a landscape-first
+                // regression is visible in the console, not guessed.
+                print("[AppleArtwork] artist \(artistID) \(field): "
+                      + "\(dictionary?["width"] ?? "nil")x\(dictionary?["height"] ?? "nil")")
+                if let template = dictionary?["url"] as? String,
                    let url = filledTemplate(template) {
                     return url
                 }
