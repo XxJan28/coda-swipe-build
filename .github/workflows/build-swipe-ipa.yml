@@ -8,12 +8,9 @@ on:
 permissions:
   contents: write
 
-env:
-  DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -22,20 +19,83 @@ jobs:
         with:
           repository: Wow-CaiCai/Coda
           path: coda
-      - name: Apply swipe patch
-        run: cp patch/GlassTabBar.swift coda/Sources/Coda/Features/GlassTabBar.swift
-      - name: Check pinned Xcode
+      - name: Apply patch
         run: |
-          [ -d "$DEVELOPER_DIR" ] || { echo "Pinned Xcode not on this runner: $DEVELOPER_DIR" >&2; exit 1; }
-          xcodebuild -version
+          cp patch/GlassTabBar.swift coda/Sources/Coda/Features/GlassTabBar.swift
+          cp patch/QueuePrefetcher.swift coda/Sources/Coda/Core/Player/QueuePrefetcher.swift
+          cp patch/PlayerService.swift coda/Sources/Coda/Core/Player/PlayerService.swift
+          cp patch/PlaybackSourceResolver.swift coda/Sources/Coda/Core/Player/PlaybackSourceResolver.swift
+          cp patch/AudioSourceResolver.swift coda/Sources/Coda/Core/Player/AudioSources/AudioSourceResolver.swift
+          cp patch/AudioSourceMatching.swift coda/Sources/Coda/Core/Player/AudioSources/AudioSourceMatching.swift
+          cp patch/CustomAudioSource.swift coda/Sources/Coda/Core/Player/AudioSources/CustomSource/CustomAudioSource.swift
+          cp patch/PersonalFMMode.swift coda/Sources/Coda/Core/API/Shared/Platform/Models/PersonalFMMode.swift
+          cp patch/PlatformCapabilities.swift coda/Sources/Coda/Core/API/Shared/Platform/PlatformCapabilities.swift
+          cp patch/MusicLibrary+Routing.swift coda/Sources/Coda/Core/API/Shared/Platform/MusicLibrary+Routing.swift
+          cp patch/ScriptPlatform+Capabilities.swift coda/Sources/Coda/Core/Plugins/ScriptPlatform+Capabilities.swift
+          cp patch/PlaybackQueuePlan.swift coda/Sources/Coda/Core/Player/PlaybackQueuePlan.swift
+          cp patch/FMView.swift coda/Sources/Coda/Features/Pages/FMView.swift
+          cp patch/NowPlayingView.swift coda/Sources/Coda/Features/Player/NowPlayingView.swift
+          cp patch/AggregateHomeView.swift coda/Sources/Coda/Features/Home/AggregateHomeView.swift
+          cp patch/ArtistDetailView.swift coda/Sources/Coda/Features/Detail/ArtistDetailView.swift
+          cp patch/DetailArtworkBackground.swift coda/Sources/Coda/Features/Detail/DetailArtworkBackground.swift
+          cp patch/KaraokeGlyphRenderer.swift coda/Sources/Coda/Features/Player/KaraokeGlyphRenderer.swift
+          cp patch/LyricsParser.swift coda/Sources/Coda/Core/Models/LyricsParser.swift
+          cp patch/LyricsMatching.swift coda/Sources/Coda/Core/Models/LyricsMatching.swift
+          cp patch/PerformanceMonitor.swift coda/Sources/Coda/Core/Storage/PerformanceMonitor.swift
+          cp patch/AudioSpectrum.swift coda/Sources/Coda/Core/Player/AudioSpectrum.swift
+          cp patch/NowPlayingFluidBackground.swift coda/Sources/Coda/Features/Player/NowPlayingFluidBackground.swift
+          cp patch/AudioPlaybackEngine.swift coda/Sources/Coda/Core/Player/AutoMix/AudioPlaybackEngine.swift
+          cp patch/AutoMixPlaybackCoordinator.swift coda/Sources/Coda/Core/Player/AutoMix/AutoMixPlaybackCoordinator.swift
+          cp patch/BackgroundDownloadTransport.swift coda/Sources/Coda/Core/Storage/BackgroundDownloadTransport.swift
+          cp patch/SyncRepository.swift coda/Sources/Coda/Core/Sync/SyncRepository.swift
+          cp patch/PluginRuntime.swift coda/Sources/Coda/Core/Plugins/PluginRuntime.swift
+          cp patch/PluginManager.swift coda/Sources/Coda/Core/Plugins/PluginManager.swift
+          cp patch/AppleMusicLyricsColumn.swift coda/Sources/Coda/Features/Player/AppleMusicLyricsColumn.swift
+          cp patch/KaraokeLyricLine.swift coda/Sources/Coda/Features/Player/KaraokeLyricLine.swift
+          cp patch/ImageCache.swift coda/Sources/Coda/Core/Storage/ImageCache.swift
+          cp patch/ArtworkPalette.swift coda/Sources/Coda/DesignSystem/ArtworkPalette.swift
+          cp patch/NowPlayingArtworkStore.swift coda/Sources/Coda/Features/Shared/NowPlayingArtworkStore.swift
+          cp patch/PanelRefresh.swift coda/Sources/Coda/Features/Shared/PanelRefresh.swift
+          cp patch/NowPlayingPresentation.swift coda/Sources/Coda/Features/Player/NowPlayingPresentation.swift
+          cp patch/SearchView.swift coda/Sources/Coda/Features/Pages/SearchView.swift
+          cp patch/EncryptedAudio.swift coda/Sources/Coda/Core/Decryption/EncryptedAudio.swift
+          cp patch/JSONValue.swift coda/Sources/Coda/Core/Models/JSONValue.swift
+          cp patch/LXScriptRuntime.swift coda/Sources/Coda/Core/Player/AudioSources/CustomSource/LXScriptRuntime.swift
+          cp patch/LXHostPreload.swift coda/Sources/Coda/Core/Player/AudioSources/CustomSource/LXHostPreload.swift
+          cp patch/AutoMixAudioAnalyzer.swift coda/Sources/Coda/Core/Player/AutoMix/AutoMixAudioAnalyzer.swift
+          cp patch/LyricsCursor.swift coda/Sources/Coda/Core/Player/LyricsCursor.swift
+          cp patch/WholeFileDownload.swift coda/Sources/Coda/Core/Player/WholeFileDownload.swift
+          cp patch/PluginArchive.swift coda/Sources/Coda/Core/Plugins/PluginArchive.swift
+          cp patch/PluginCrypto.swift coda/Sources/Coda/Core/Plugins/PluginCrypto.swift
+          cp patch/PluginManifest.swift coda/Sources/Coda/Core/Plugins/PluginManifest.swift
+          cp patch/Components.swift coda/Sources/Coda/DesignSystem/Components.swift
+          cp patch/LibraryPages.swift coda/Sources/Coda/Features/Pages/LibraryPages.swift
+          cp patch/PluginInterface.swift coda/Sources/Coda/Features/Pages/Plugins/PluginInterface.swift
+          cp patch/PluginWebPage.swift coda/Sources/Coda/Features/Pages/Plugins/PluginWebPage.swift
+          cp patch/AggregateLibrarySections.swift coda/Sources/Coda/Features/Shared/AggregateLibrarySections.swift
+          cp patch/TrackDownloadButton.swift coda/Sources/Coda/Features/Shared/TrackDownloadButton.swift
+          cp patch/TrackList.swift coda/Sources/Coda/Features/Shared/TrackList.swift
+          cp patch/SongCollectionSplitPage.swift coda/Sources/Coda/Features/Detail/SongCollectionSplitPage.swift
+          cp patch/AppNavigationBarBackground.swift coda/Sources/Coda/Features/Shared/AppNavigationBarBackground.swift
+          cp patch/AppleArtwork.swift coda/Sources/Coda/Core/AppleArtwork.swift
+          cp patch/SettingsManager.swift coda/Sources/Coda/Core/Storage/SettingsManager.swift
+          cp patch/SettingsView.swift coda/Sources/Coda/Features/Pages/SettingsView.swift
+          cp patch/ListeningReportView.swift coda/Sources/Coda/Features/Pages/ListeningReportView.swift
+          cp patch/ArtistMotion.swift coda/Sources/Coda/Core/ArtistMotion.swift
+          cp patch/NowPlayingMotionCover.swift coda/Sources/Coda/Features/Player/NowPlayingMotionCover.swift
+          cp patch/IOSMainWindow.swift coda/Sources/Coda/Features/IOSMainWindow.swift
+          cp patch/MainWindow.swift coda/Sources/Coda/Features/MainWindow.swift
       - name: Build unsigned iOS IPA
-        working-directory: coda
         run: |
+          xcodebuild -version
+          cd coda
           xcodebuild -workspace ios/CodaIOS.xcworkspace -scheme CodaIOS \
             -configuration Release -destination 'generic/platform=iOS' \
             -derivedDataPath "$RUNNER_TEMP/ios-dd" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
             MARKETING_VERSION="0.1.7" CURRENT_PROJECT_VERSION="999" \
+            INFOPLIST_KEY_CFBundleDisplayName="Ruby" \
+            INFOPLIST_KEY_CFBundleName="Ruby" \
             build
           APP="$RUNNER_TEMP/ios-dd/Build/Products/Release-iphoneos/CodaIOS.app"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
@@ -50,4 +110,4 @@ jobs:
           gh release delete swipe-build --yes --cleanup-tag || true
           gh release create swipe-build dist/Coda-swipe.ipa \
             --title "Coda swipe build" \
-            --notes "Unsigned IPA with mini-player swipe-to-switch-track. Bundle id wow.caicai.coda."
+            --notes "Unsigned IPA. Bundle id wow.caicai.coda."
