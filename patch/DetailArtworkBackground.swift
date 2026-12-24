@@ -14,9 +14,10 @@ final class DetailArtworkAssets: @unchecked Sendable {
     let blue: Double
     let isDark: Bool
     let blurredImage: CGImage?
-    /// Raw average color of the artwork's bottom strip, before the neutral
-    /// mix. The immersive artist page derives its solid page color from it
-    /// so the hero photo dissolves into exactly that color.
+    /// Raw average color of the artwork's bottom edge (the two side
+    /// bands of the bottom strip), before the neutral mix. The
+    /// immersive artist page derives its solid page color from it so
+    /// the hero photo dissolves into exactly that color.
     let bottomRed: Double?
     let bottomGreen: Double?
     let bottomBlue: Double?
@@ -145,11 +146,28 @@ actor DetailArtworkProvider {
         let red = whole.red
         let green = whole.green
         let blue = whole.blue
-        // CIImage's origin is bottom-left: the bottom strip is at minY.
-        let bottomExtent = CGRect(x: image.extent.minX, y: image.extent.minY,
-                                  width: image.extent.width,
-                                  height: max(1, image.extent.height * 0.3))
-        let bottom = averageColor(in: bottomExtent)
+        // CIImage's origin is bottom-left: the bottom edge is at minY.
+        // Sample only the two side bands of a thin bottom strip: the
+        // page color should come from the photo's bottom-edge
+        // background, not from clothes or a face in the middle.
+        let stripHeight = max(1, image.extent.height * 0.08)
+        let bandWidth = max(1, image.extent.width * 0.18)
+        let leftBand = averageColor(in: CGRect(x: image.extent.minX,
+                                               y: image.extent.minY,
+                                               width: bandWidth,
+                                               height: stripHeight))
+        let rightBand = averageColor(in: CGRect(x: image.extent.maxX - bandWidth,
+                                                y: image.extent.minY,
+                                                width: bandWidth,
+                                                height: stripHeight))
+        let bottom: (red: Double, green: Double, blue: Double)?
+        if let leftBand, let rightBand {
+            bottom = ((leftBand.red + rightBand.red) / 2,
+                      (leftBand.green + rightBand.green) / 2,
+                      (leftBand.blue + rightBand.blue) / 2)
+        } else {
+            bottom = leftBand ?? rightBand
+        }
         let isDark = red * 0.2126 + green * 0.7152 + blue * 0.0722 < 0.52
         let sourceWeight = isDark ? 0.38 : 0.30
         let neutral = isDark ? 0.055 * 0.62 : 0.94 * 0.70
@@ -206,7 +224,7 @@ struct DetailArtworkBackground: ViewModifier {
     }
 
     /// The one solid color behind the whole immersive page: the photo's
-    /// bottom-strip average, mildly saturated, then scaled down until its
+    /// bottom-edge average, mildly saturated, then scaled down until its
     /// luminance is low enough for white text. The hero's gradient ends in
     /// this exact color (via `detailPageBackgroundColor`).
     private var immersivePageColor: Color {
