@@ -2,8 +2,8 @@ version: 2.1
 jobs:
   build-ipa:
     macos:
-      xcode: 26.0.0
-    resource_class: macos.m1.medium.gen1
+      xcode: 26.2.0
+    resource_class: m4pro.medium
     steps:
       - checkout
       - run:
