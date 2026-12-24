@@ -192,7 +192,7 @@ struct TabBarItemLabel: View {
             }
         }
         .foregroundStyle(isSelected
-                         ? AnyShapeStyle(Theme.accent)
+                         ? AnyShapeStyle(Color.blue)
                          : AnyShapeStyle(Color.primary.opacity(0.8)))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())

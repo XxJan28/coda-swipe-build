@@ -1289,7 +1289,7 @@ struct SidebarDestinationView: View {
                 .font(.headline)
             Button("登录") { openLogin() }
                 .buttonStyle(.borderedProminent)
-                .tint(Theme.accent)
+                .tint(.blue)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

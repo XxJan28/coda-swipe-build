@@ -334,11 +334,16 @@ struct SearchView: View {
     @State private var searchKeywords: [String] = []
     @FocusState private var searchFocused: Bool
     @Binding private var focusRequested: Bool
+    /// Explore tab shows the 精选 shelves; the search tab must not, or two
+    /// copies of the shelves race the shared category models and the
+    /// playlist shelves settle empty （暂无歌单）.
+    private let showsExploreShelves: Bool
     #if os(iOS)
     @Environment(\.iPadChrome) private var iPadChrome
     #endif
 
-    init(query: String, focusRequested: Binding<Bool> = .constant(false)) {
+    init(query: String, focusRequested: Binding<Bool> = .constant(false), showsExploreShelves: Bool = true) {
+        self.showsExploreShelves = showsExploreShelves
         _focusRequested = focusRequested
         _session = StateObject(wrappedValue: SearchSession(query: query))
         _searchText = State(initialValue: query)
@@ -358,7 +363,7 @@ struct SearchView: View {
             session.setQuery(newValue)
         }
         .appTabRootNavigationTitle(searchText.isEmpty
-                                ? String(localized: "探索")
+                                ? String(localized: showsExploreShelves ? "探索" : "搜索")
                                 : String(localized: "搜索：\(searchText)"))
         .onChange(of: mode.searchProviders) { session.platformsChanged(to: $0) }
         .task(id: "\(MusicProviderContext.shared.current.rawValue):keywords:\(searchText)") {
@@ -502,7 +507,7 @@ struct SearchView: View {
                                           source: resultsSource(aggregating: aggregating))
                             .id(aggregating ? session.scope.title : "")
                             .contentCrossfade(on: session.scope)
-                    } else {
+                    } else if showsExploreShelves {
                         // 探索 has no separate 精选 page in any layout: browse here.
                         ExploreShelves()
                     }

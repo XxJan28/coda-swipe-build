@@ -876,7 +876,7 @@ public struct IOSMainWindow: View {
             .environmentObject(settings)
             .environmentObject(toasts)
             .environmentObject(artworkStore)
-            .tint(Theme.accent)
+            .tint(.blue)
             .preferredColorScheme(settings.appearance.colorScheme)
             // `.preferredColorScheme(nil)` does not reliably hand a fixed theme
             // back to the system; set the windows' own style too.
@@ -969,7 +969,7 @@ public struct IOSMainWindow: View {
                     .environmentObject(settings)
                     .environmentObject(toasts)
                     .environmentObject(artworkStore)
-                    .tint(Theme.accent)
+                    .tint(.blue)
                     .preferredColorScheme(settings.appearance.colorScheme)
                     .environment(\.openLogin, loginRouter.action { showLogin = true })
                     .environment(\.openDestination, destinationRouter.action(openDestination))
@@ -1125,11 +1125,13 @@ public struct IOSMainWindow: View {
                     Image(uiImage: LibraryStackIcon.tabBarImage)
                 }
             }
-            // Regular tab (not role: .search) so search stays inside the
-            // same capsule as home/explore/library with its label visible;
-            // the search role would split it into a separate circle.
-            Tab("搜索", systemImage: "magnifyingglass", value: .search) {
-                tabStack(.search) { SearchView(query: "").id(account.sessionRevision) }
+            // Search role: on scroll down the bar minimizes to the current
+            // tab circle + mini player accessory + search circle (Apple
+            // Music style); scrolling up restores the full bar.
+            Tab(value: .search, role: .search) {
+                tabStack(.search) { SearchView(query: "", showsExploreShelves: false).id(account.sessionRevision) }
+            } label: {
+                Label("搜索", systemImage: "magnifyingglass")
             }
         }
         // A tap on the bar goes through `tabSelection`, so it still pushes the pages;
@@ -1151,7 +1153,7 @@ public struct IOSMainWindow: View {
                 ZStack {
                     page(.home, width: width) { tabStack(.home) { HomeView() } }
                     page(.explore, width: width) { tabStack(.explore) { SearchView(query: "").id(account.sessionRevision) } }
-                    page(.search, width: width) { tabStack(.search) { SearchView(query: "").id(account.sessionRevision) } }
+                    page(.search, width: width) { tabStack(.search) { SearchView(query: "", showsExploreShelves: false).id(account.sessionRevision) } }
                     page(.library, width: width) { tabStack(.library) { LibraryView(showLogin: $showLogin) } }
                 }
             }
