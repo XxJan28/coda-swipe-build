@@ -241,7 +241,7 @@ final class SettingsManager: ObservableObject {
         static let artistMotion = "settings.artistMotion"
         static let keepNowPlayingAwake = "settings.keepNowPlayingAwake"
         static let mixWithOtherApps = "settings.mixWithOtherApps"
-        static let shakeToRotate = "settings.shakeToRotate"
+        static let autoRotateOrientation = "settings.autoRotateOrientation"
         #endif
         static let desktopLyricsCentered = "settings.desktopLyricsCentered"
         static let wideCoverFlowEnabled = "settings.wideCoverFlowEnabled"
@@ -481,10 +481,10 @@ final class SettingsManager: ObservableObject {
         didSet { RunLog.setting("动态封面", oldValue, motionCoverEnabled); UserDefaults.standard.set(motionCoverEnabled, forKey: Keys.motionCover) }
     }
 
-    /// Shake the device to flip between portrait and landscape, even with
-    /// the system orientation lock on.
-    @Published var shakeToRotate: Bool {
-        didSet { RunLog.setting("摇一摇切换横竖屏", oldValue, shakeToRotate); UserDefaults.standard.set(shakeToRotate, forKey: Keys.shakeToRotate) }
+    /// Follow the phone's physical orientation automatically, even with
+    /// the system orientation lock on. On unless turned off.
+    @Published var autoRotateOrientation: Bool {
+        didSet { RunLog.setting("自动切换横竖屏", oldValue, autoRotateOrientation); UserDefaults.standard.set(autoRotateOrientation, forKey: Keys.autoRotateOrientation) }
     }
     #endif
 
@@ -568,7 +568,7 @@ final class SettingsManager: ObservableObject {
         appleArtworkEnabled = defaults.object(forKey: Keys.appleArtwork) as? Bool ?? true
         artistMotionEnabled = defaults.object(forKey: Keys.artistMotion) as? Bool ?? true
         motionCoverEnabled = defaults.bool(forKey: Keys.motionCover)
-        shakeToRotate = defaults.bool(forKey: Keys.shakeToRotate)
+        autoRotateOrientation = defaults.object(forKey: Keys.autoRotateOrientation) as? Bool ?? true
         #endif
         desktopLyricsCentered = defaults.object(forKey: Keys.desktopLyricsCentered) as? Bool ?? false
         wideCoverFlowEnabled = defaults.object(forKey: Keys.wideCoverFlowEnabled) as? Bool ?? true
