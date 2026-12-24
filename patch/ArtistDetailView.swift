@@ -1,4 +1,7 @@
 import SwiftUI
+import CoreImage
+import CoreImage.CIFilterBuiltins
+import Vision
 #if os(iOS)
 import UIKit
 #elseif os(macOS)
@@ -724,7 +727,13 @@ private struct ArtistImmersiveHero<Actions: View>: View {
     @Environment(\.detailViewportHeight) private var viewportHeight
     @Environment(\.detailPageBackgroundColor) private var pageColor
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .largeTitle) private var artistNameSize: CGFloat = 40
+    /// Foreground-subject cutout of the hero photo, bound to its URL so a
+    /// late result for a previous artist can never paint over this one.
+    /// Nil (still loading, iOS 16, or no subject found) keeps the
+    /// original photo layers.
+    @State private var cutoutState = CachedImageState()
 
     private var heroHeight: CGFloat {
         // The window's height, not the physical screen's: in Split View
@@ -758,6 +767,8 @@ private struct ArtistImmersiveHero<Actions: View>: View {
                 // the three blurred photo layers would re-render each
                 // frame even though nothing changed.
                 ArtistHeroPhoto(picUrl: artist.picUrl,
+                                cutout: artist.picUrl?.resizedImageURL(1536)
+                                    .flatMap { cutoutState.image(for: $0) },
                                 width: geometry.size.width,
                                 height: geometry.size.height + pull,
                                 baseHeight: geometry.size.height,
@@ -802,6 +813,23 @@ private struct ArtistImmersiveHero<Actions: View>: View {
         }
         .frame(height: heroHeight)
         .frame(maxWidth: .infinity)
+        .task(id: "\(artist.picUrl ?? ""):\(reduceTransparency)") {
+            guard let url = artist.picUrl?.resizedImageURL(1536) else {
+                cutoutState = CachedImageState()
+                return
+            }
+            if cutoutState.url != url {
+                cutoutState = CachedImageState(url: url, image: nil)
+            }
+            // The cutout is only shown in the full-transparency design;
+            // don't spend Vision work when it would be hidden anyway.
+            guard !reduceTransparency else { return }
+            guard let cutout = await ArtistCutoutProvider.shared.cutout(for: url),
+                  !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) {
+                cutoutState.finish(cutout, for: url)
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("artistImmersiveHero")
     }
@@ -812,11 +840,26 @@ private struct ArtistImmersiveHero<Actions: View>: View {
 /// skip re-rendering the blurred copies.
 private struct ArtistHeroPhoto: View, Equatable {
     let picUrl: String?
+    /// Transparent-background foreground subject cut out of the photo
+    /// (Vision, iOS 17+ / macOS 14+). When present it replaces the
+    /// original photo layers over the solid page color, Apple Music
+    /// style; when nil the original photo + fade layers below show.
+    let cutout: PlatformImage?
     let width: CGFloat
     let height: CGFloat
     let baseHeight: CGFloat
     let pageColor: Color
     let reduceTransparency: Bool
+
+    static func == (lhs: ArtistHeroPhoto, rhs: ArtistHeroPhoto) -> Bool {
+        lhs.picUrl == rhs.picUrl
+            && lhs.cutout === rhs.cutout
+            && lhs.width == rhs.width
+            && lhs.height == rhs.height
+            && lhs.baseHeight == rhs.baseHeight
+            && lhs.pageColor == rhs.pageColor
+            && lhs.reduceTransparency == rhs.reduceTransparency
+    }
 
 /// `height` includes any overscroll pull; `baseHeight` is the hero's
 /// resting height. The foreground photo is aspect-fit inside the
@@ -826,7 +869,9 @@ private struct ArtistHeroPhoto: View, Equatable {
 var body: some View {
     let url = picUrl?.resizedImageURL(1536)
     ZStack(alignment: .top) {
-        if reduceTransparency {
+        if let cutout, !reduceTransparency {
+            cutoutLayers(cutout)
+        } else if reduceTransparency {
             pageColor
                 .frame(width: width, height: height)
         } else {
@@ -852,6 +897,7 @@ var body: some View {
                 ], startPoint: .top, endPoint: .bottom)
             }
         }
+        if cutout == nil || reduceTransparency {
         // Foreground: original aspect ratio, fully visible, anchored
         // to the top so it starts under the status bar.
         CachedAsyncImage(url: url, animated: false, contentMode: .fit, alignment: .top) {
@@ -892,6 +938,7 @@ var body: some View {
                     ], startPoint: .top, endPoint: .bottom)
                 }
         }
+        }
         // Color fade into the page color. The start sits high and the
         // end is fully opaque page color, so the hero's bottom edge is
         // indistinguishable from the list background below it.
@@ -911,4 +958,148 @@ var body: some View {
     .clipped()
     .accessibilityHidden(true)
 }
+
+/// Cutout design: the solid page color (photo's main color, darkened
+/// for white text by `DetailArtworkBackground`) fills the hero, and
+/// the transparent-background subject stands on it, filling the top
+/// of the hero. The subject's lower body alpha-fades and
+/// progressively blurs into that same color — no photo background,
+/// no hard edge, no seam above the song list.
+@ViewBuilder
+private func cutoutLayers(_ cutout: PlatformImage) -> some View {
+    pageColor
+        .frame(width: width, height: height)
+    subjectImage(cutout)
+        .mask {
+            LinearGradient(stops: [
+                .init(color: .black, location: 0),
+                .init(color: .black, location: 0.52),
+                .init(color: .black.opacity(0.55), location: 0.72),
+                .init(color: .clear, location: 0.9),
+            ], startPoint: .top, endPoint: .bottom)
+        }
+    // Progressive blur over the subject's lower body, masked in from
+    // mid-height and back out before the bottom edge so no blurred
+    // block edge shows against the page color.
+    subjectImage(cutout)
+        .blur(radius: 20)
+        .mask {
+            LinearGradient(stops: [
+                .init(color: .clear, location: 0.45),
+                .init(color: .black.opacity(0.7), location: 0.65),
+                .init(color: .black, location: 0.8),
+                .init(color: .clear, location: 0.96),
+            ], startPoint: .top, endPoint: .bottom)
+        }
+}
+
+/// Subject filling the hero (aspect fill), anchored to the top so
+/// the head starts under the status bar and is never cropped off;
+/// overflow crops at the sides/bottom, where the fade hides it.
+/// `height` grows with the overscroll pull, so pulling zooms the
+/// subject like the blurred fill did.
+private func subjectImage(_ cutout: PlatformImage) -> some View {
+    Image(platformImage: cutout)
+        .resizable()
+        .aspectRatio(contentMode: .fill)
+        .frame(width: width, height: height, alignment: .top)
+        .clipped()
+}
+}
+
+/// Foreground-subject cutouts for artist hero photos, via Vision's
+/// instance segmentation (iOS 17+ / macOS 14+). Runs off the main
+/// thread on the already-cached hero image; results are memory
+/// cached by URL (bounded) so re-entering an artist doesn't re-cut.
+/// Any failure — old OS, no subject, Vision error — returns nil and
+/// the hero keeps its original photo layers.
+actor ArtistCutoutProvider {
+    static let shared = ArtistCutoutProvider()
+
+    private let cache: NSCache<NSURL, PlatformImage> = {
+        let cache = NSCache<NSURL, PlatformImage>()
+        cache.countLimit = 10
+        cache.totalCostLimit = 64 * 1_024 * 1_024
+        return cache
+    }()
+    /// URLs Vision definitively found no subject in, so scrolling
+    /// back to that artist doesn't re-run segmentation every time.
+    /// Transient download failures are not recorded here.
+    private let noSubject: NSCache<NSURL, NSNumber> = {
+        let cache = NSCache<NSURL, NSNumber>()
+        cache.countLimit = 40
+        return cache
+    }()
+    private var inflight: [URL: Task<(PlatformImage?, Bool), Never>] = [:]
+
+    func cutout(for url: URL) async -> PlatformImage? {
+        if let cached = cache.object(forKey: url as NSURL) { return cached }
+        if noSubject.object(forKey: url as NSURL) != nil { return nil }
+        if let existing = inflight[url] { return await existing.value.0 }
+        let task = Task<(PlatformImage?, Bool), Never> {
+            await Self.makeCutout(for: url)
+        }
+        inflight[url] = task
+        let (image, definitiveFailure) = await task.value
+        inflight[url] = nil
+        if let image {
+            let cost = image.cgImageRef.map { $0.width * $0.height * 4 } ?? 0
+            cache.setObject(image, forKey: url as NSURL, cost: cost)
+        } else if definitiveFailure {
+            noSubject.setObject(NSNumber(value: true), forKey: url as NSURL)
+        }
+        return image
+    }
+
+    /// Returns the cutout, plus whether a nil result is definitive
+    /// (old OS / no subject / Vision error) rather than a transient
+    /// download failure worth retrying on a later visit.
+    @concurrent
+    private nonisolated static func makeCutout(for url: URL) async -> (PlatformImage?, Bool) {
+        guard #available(iOS 17.0, macOS 14.0, *) else { return (nil, true) }
+        guard let image = await ImageCache.shared.image(for: url),
+              let cgImage = image.cgImageRef else {
+            return (nil, false)
+        }
+        #if os(iOS)
+        // The mask is computed in raw pixel space; a rotated photo
+        // would cut out sideways. Artist photos are upright in
+        // practice — anything else keeps the original layers.
+        guard image.imageOrientation == .up else { return (nil, true) }
+        #endif
+        let request = VNGenerateForegroundInstanceMaskRequest()
+        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+        do {
+            try handler.perform([request])
+        } catch {
+            return (nil, true)
+        }
+        guard let observation = request.results?.first,
+              !observation.allInstances.isEmpty,
+              let maskBuffer = try? observation.generateScaledMaskForImage(
+                  forInstances: observation.allInstances, from: handler) else {
+            return (nil, true)
+        }
+        let input = CIImage(cgImage: cgImage)
+        var mask = CIImage(cvPixelBuffer: maskBuffer)
+        if mask.extent != input.extent, mask.extent.width > 0, mask.extent.height > 0 {
+            mask = mask.transformed(by: CGAffineTransform(
+                scaleX: input.extent.width / mask.extent.width,
+                y: input.extent.height / mask.extent.height))
+        }
+        let blend = CIFilter.blendWithMask()
+        blend.inputImage = input
+        blend.backgroundImage = CIImage(color: .clear).cropped(to: input.extent)
+        blend.maskImage = mask
+        guard let output = blend.outputImage?.cropped(to: input.extent),
+              let cutoutCG = CIContext(options: [.cacheIntermediates: false])
+                  .createCGImage(output, from: input.extent) else {
+            return (nil, true)
+        }
+        #if os(iOS)
+        return (PlatformImage(cgImage: cutoutCG, scale: image.scale, orientation: .up), false)
+        #else
+        return (PlatformImage(cgImage: cutoutCG, size: image.size), false)
+        #endif
+    }
 }

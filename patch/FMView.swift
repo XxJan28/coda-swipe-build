@@ -1,4 +1,9 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
 
 /// 私人漫游 — immersive personal FM page.
 struct FMView: View {
@@ -263,24 +268,55 @@ struct FMView: View {
     }
 }
 
-/// The 私人漫游 mode picker, NetEase style with Liquid Glass: deep
-/// purple sheet, the three primary modes as large centered glass cards,
-/// then the scene modes as a four-column icon grid inside one rounded
-/// glass card (icon over label, the selected cell on a gray rounded
-/// block). Picking a mode jumps straight
-/// to that mode's first song (see `PlayerService.setFMMode`) and closes
-/// the sheet. Content is constrained to the sheet width (16pt margins,
-/// vertical scrolling only).
+/// The 私人漫游 mode picker, NetEase layout with Liquid Glass: the
+/// three primary modes as large centered glass cards, then the scene
+/// modes as a four-column icon grid inside one rounded glass card
+/// (icon over label, the selected cell on a brighter rounded block).
+/// The sheet follows the current song instead of a fixed color: the
+/// same cover palette the player page uses (`ArtworkPalette`) forms
+/// the backdrop under a translucent frosted material, so the artwork
+/// color shows through; cards are plain low-opacity white glass.
+/// Picking a mode jumps straight to that mode's first song (see
+/// `PlayerService.setFMMode`) and closes the sheet. Content is
+/// constrained to the sheet width (16pt margins, vertical scrolling
+/// only).
 struct PersonalFMModePicker: View {
     @EnvironmentObject private var player: PlayerService
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// NetEase's deep purple sheet. Cards are Liquid Glass over it, so
-    /// their fills are translucent tints the glass can refract through;
-    /// the selected card/cell gets the brighter tint.
-    private static let sheetColor = Color(red: 0.16, green: 0.12, blue: 0.25)
-    private static let cardTint = Color.white.opacity(0.09)
-    private static let selectedColor = Color.white.opacity(0.22)
+    /// Current cover's palette, shared with the player page (same
+    /// extraction, same cache key). Kept across track changes until
+    /// the next cover's palette lands, so the color cross-fades
+    /// instead of dipping through the fallback.
+    @State private var colors: ArtworkColors = .fallback
+
+    /// Cards are Liquid Glass over the artwork backdrop, so their
+    /// fills are translucent white the glass can refract through;
+    /// the selected card/cell gets the brighter white.
+    private static let cardTint = Color.white.opacity(0.10)
+    private static let selectedColor = Color.white.opacity(0.24)
+
+    /// Black scrim over the backdrop, scaled by the palette's
+    /// luminance: a bright cover gets a stronger veil so the white
+    /// labels stay readable, a dark cover barely any.
+    private var scrimOpacity: Double {
+        let luminance = Self.luminance(of: colors.primary)
+        return min(max((luminance - 0.16) * 0.9, 0.06), 0.38)
+    }
+
+    private static func luminance(of color: Color) -> Double {
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+        #if os(iOS)
+        UIColor(color).getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        #elseif os(macOS)
+        (NSColor(color).usingColorSpace(.sRGB)
+            ?? NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 1))
+            .getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        #endif
+        return Double(red) * 0.2126 + Double(green) * 0.7152 + Double(blue) * 0.0722
+    }
 
     var body: some View {
         NavigationStack {
@@ -303,15 +339,23 @@ struct PersonalFMModePicker: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .background {
-                // A gentle purple gradient (not a flat fill) so the
-                // glass cards have something to refract and read as
-                // glass instead of solid blocks.
-                LinearGradient(
-                    colors: [Color(red: 0.22, green: 0.17, blue: 0.34),
-                             Self.sheetColor,
-                             Color(red: 0.12, green: 0.09, blue: 0.20)],
-                    startPoint: .top, endPoint: .bottom)
+                // Current cover's palette (the player page's own
+                // colors) as a gradient, slightly translucent over
+                // the sheet's frosted material so the color glows
+                // through the glass; a luminance-scaled black scrim
+                // keeps white text readable on bright covers. The
+                // gradient gives the glass cards something to
+                // refract instead of reading as solid blocks.
+                ZStack {
+                    LinearGradient(
+                        colors: [colors.primary.opacity(reduceTransparency ? 1 : 0.88),
+                                 colors.secondary.opacity(reduceTransparency ? 1 : 0.94)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing)
+                    Color.black.opacity(scrimOpacity)
+                }
                 .ignoresSafeArea()
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.5),
+                           value: colors)
             }
             .navigationTitle("私人漫游")
             #if os(iOS)
@@ -337,7 +381,21 @@ struct PersonalFMModePicker: View {
         .presentationDetents([.large])
         .presentationDragIndicator(.hidden)
         #endif
-        .modifier(ModePickerSheetBackground(color: Self.sheetColor))
+        .modifier(ModePickerSheetBackground())
+        .task(id: player.currentTrack?.album.picUrl) {
+            // Same cover, same cache key as the player page, so the
+            // palette is usually already extracted. The previous
+            // colors stay until the new ones land, then cross-fade.
+            guard let picUrl = player.currentTrack?.album.picUrl,
+                  let url = picUrl.resizedImageURL(384),
+                  let image = await ImageCache.shared.image(for: url),
+                  !Task.isCancelled,
+                  player.currentTrack?.album.picUrl == picUrl else { return }
+            let extracted = ArtworkPalette.extract(from: image, cacheKey: picUrl)
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.5)) {
+                colors = extracted
+            }
+        }
     }
 
     private func pick(_ mode: PersonalFMMode) {
@@ -431,21 +489,20 @@ struct PersonalFMModePicker: View {
     }
 }
 
-/// Solid dark system background for the picker sheet (no artwork wash
-/// bleeding through), as the presentation background where available.
+/// Translucent frosted material behind the picker sheet, so the
+/// artwork-tinted backdrop inside glows through the glass instead of
+/// sitting on a solid fill.
 private struct ModePickerSheetBackground: ViewModifier {
-    let color: Color
-
     @ViewBuilder
     func body(content: Content) -> some View {
         #if os(iOS)
         if #available(iOS 16.4, *) {
-            content.presentationBackground(color)
+            content.presentationBackground(.ultraThinMaterial)
         } else {
-            content.background(color)
+            content.background(.ultraThinMaterial)
         }
         #else
-        content.background(color)
+        content.background(.ultraThinMaterial)
         #endif
     }
 }
