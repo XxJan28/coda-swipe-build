@@ -81,4 +81,17 @@ struct AppleArtworkTests {
         """
         #expect(AppleArtworkResolver.artistMotionVideoURL(inPage: still, artistID: 201549024) == nil)
     }
+
+    @Test func artistMotionAcceptsNumericIDAndRenamedCrop() {
+        // storeAdamID as a number and a crop name Apple has not used
+        // before must still parse, not read as "no video".
+        let page = """
+        <html><script id="serialized-server-data">[{"data":{"sections":[{"items":[
+        {"contentDescriptor":{"kind":"artist","identifiers":{"storeAdamID":657630070}},
+         "videoArtwork":{"dictionary":{"motionArtistSquare2x2":{"video":"https://mvod.itunes.apple.com/new.m3u8"}}}}
+        ]}]}}]</script></html>
+        """
+        #expect(AppleArtworkResolver.artistMotionVideoURL(inPage: page, artistID: 657630070)
+            == "https://mvod.itunes.apple.com/new.m3u8")
+    }
 }

@@ -14,13 +14,17 @@ final class ArtistMotionStore {
         /// File name of the video; nil when the artist has no motion
         /// video or was not found (`matched` tells which).
         var file: String?
+        /// The HLS playlist, kept so playback can stream at once on
+        /// the next visit while the file download is still pending
+        /// or failed; the local file replaces it once saved.
+        var playlist: String?
         var matched: Bool
         var checkedAt: Date
     }
 
     nonisolated static let maximumBytes: Int64 = 150 * 1024 * 1024
-    private static let noVideoLifetime: TimeInterval = 7 * 86_400
-    private static let unmatchedLifetime: TimeInterval = 86_400
+    private static let noVideoLifetime: TimeInterval = 86_400
+    private static let unmatchedLifetime: TimeInterval = 6 * 3_600
     private static let failureLifetime: TimeInterval = 5 * 60
 
     private let directory: URL
@@ -42,7 +46,10 @@ final class ArtistMotionStore {
     }
 
     private static func index(in directory: URL) -> URL {
-        directory.appendingPathComponent("index.json")
+        // v2: v1 could hold a wrong "no video" verdict from the
+        // first build (whole-file download gating playback); those
+        // entries must not suppress the header for a week.
+        directory.appendingPathComponent("index-v2.json")
     }
 
     static func key(name: String) -> String? {
@@ -50,11 +57,15 @@ final class ArtistMotionStore {
         return key.isEmpty ? nil : "artist|\(key)"
     }
 
-    /// The saved video, without waiting.
+    /// The saved video, without waiting: the local file when it
+    /// exists, otherwise the known playlist to stream right away.
     func cached(name: String) -> URL? {
-        guard let key = Self.key(name: name), let file = entries[key]?.file else { return nil }
-        let url = directory.appendingPathComponent(file)
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        guard let key = Self.key(name: name), let entry = entries[key] else { return nil }
+        if let file = entry.file {
+            let url = directory.appendingPathComponent(file)
+            if FileManager.default.fileExists(atPath: url.path) { return url }
+        }
+        return entry.playlist.flatMap(URL.init(string:))
     }
 
     /// The motion header video for this artist, matched and
@@ -64,13 +75,24 @@ final class ArtistMotionStore {
     /// before showing anything, so a late result never lands on the
     /// wrong artist.
     func video(name: String, aliases: [String] = []) async -> URL? {
-        guard AppleArtworkResolver.isMotionEnabled, let key = Self.key(name: name) else { return nil }
+        guard AppleArtworkResolver.isMotionEnabled, let key = Self.key(name: name) else {
+            RunLog.info(.playback, "动态歌手头图跳过：开关关或歌手名为空（\(name)）")
+            return nil
+        }
         if let url = cached(name: name) {
-            try? FileManager.default.setAttributes([.modificationDate: now()],
-                                                   ofItemAtPath: url.path)
+            if url.isFileURL {
+                try? FileManager.default.setAttributes([.modificationDate: now()],
+                                                       ofItemAtPath: url.path)
+            }
+            RunLog.info(.playback, "动态歌手头图缓存命中（\(name)，\(url.isFileURL ? "本地文件" : "流式播放")）")
+            if !url.isFileURL { cacheInBackground(name: name, key: key, playlist: url) }
             return url
         }
-        if isCurrent(entries[key]) { return nil }
+        if isCurrent(entries[key]) {
+            RunLog.info(.playback, "动态歌手头图负缓存命中（\(name)）")
+            return nil
+        }
+        RunLog.info(.playback, "动态歌手头图查找开始（\(name)）")
         if let failed = failures[key], now().timeIntervalSince(failed) < Self.failureLifetime {
             return nil
         }
@@ -89,32 +111,57 @@ final class ArtistMotionStore {
     private func load(name: String, aliases: [String], key: String) async throws -> URL? {
         let motion = try await AppleArtworkResolver.shared.artistMotion(name: name, aliases: aliases)
         guard let playlist = motion.playlist else {
-            entries[key] = Entry(file: nil, matched: motion.matched, checkedAt: now())
+            entries[key] = Entry(file: nil, playlist: nil, matched: motion.matched, checkedAt: now())
             save()
+            RunLog.info(.playback, "动态歌手头图无视频（\(name)，matched=\(motion.matched)）")
             return nil
         }
+        // Stream the playlist NOW; the whole file (EXO's square cut
+        // is ~13 MB) downloads in the background for next time.
+        // Gating first playback on that download is why the header
+        // looked like it never auto-played.
+        entries[key] = Entry(file: entries[key]?.file,
+                             playlist: playlist.absoluteString,
+                             matched: true, checkedAt: now())
+        save()
+        RunLog.info(.playback, "已匹配动态歌手头图，开始流式播放（\(name)）")
+        cacheInBackground(name: name, key: key, playlist: playlist)
+        return playlist
+    }
+
+    private func cacheInBackground(name: String, key: String, playlist: URL) {
         // One file per artist identity; the playlist's own name
         // would collide across artists, so key it by the lookup key.
         let file = key.replacingOccurrences(of: "|", with: "-") + ".mp4"
         let url = directory.appendingPathComponent(file)
-        if !FileManager.default.fileExists(atPath: url.path) {
-            try await fetcher.download(playlist, to: url)
+        guard !FileManager.default.fileExists(atPath: url.path) else { return }
+        let fetcher = self.fetcher
+        Task { [weak self] in
+            do {
+                try await fetcher.download(playlist, to: url)
+                await self?.noteCached(name: name, key: key, file: file, playlist: playlist)
+            } catch {
+                RunLog.warning(.playback, "动态歌手头图缓存下载失败（\(name)）：\(RunLog.describe(error))，继续流式播放")
+            }
         }
-        entries[key] = Entry(file: file, matched: true, checkedAt: now())
+    }
+
+    private func noteCached(name: String, key: String, file: String, playlist: URL) {
+        entries[key] = Entry(file: file, playlist: playlist.absoluteString,
+                             matched: true, checkedAt: now())
         trim(keeping: file)
         save()
-        RunLog.info(.playback, "已匹配动态歌手头图（\(name)）")
-        return url
+        RunLog.info(.playback, "动态歌手头图已缓存本地文件（\(name)）")
     }
 
     private func isCurrent(_ entry: Entry?) -> Bool {
-        guard let entry, entry.file == nil else { return false }
+        guard let entry, entry.file == nil, entry.playlist == nil else { return false }
         return now().timeIntervalSince(entry.checkedAt)
             < (entry.matched ? Self.noVideoLifetime : Self.unmatchedLifetime)
     }
 
     private func save() {
-        entries = entries.filter { $0.value.file != nil || isCurrent($0.value) }
+        entries = entries.filter { $0.value.file != nil || $0.value.playlist != nil || isCurrent($0.value) }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try? JSONEncoder().encode(entries).write(to: Self.index(in: directory), options: .atomic)
     }

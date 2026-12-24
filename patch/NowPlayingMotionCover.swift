@@ -119,11 +119,18 @@ struct LoopingVideo: UIViewRepresentable {
     let playing: Bool
     let onReady: () -> Void
 
-    func makeUIView(context: Context) -> LoopingVideoView { LoopingVideoView(url: url) }
+    func makeUIView(context: Context) -> LoopingVideoView {
+        // Playing state and the ready callback go in at creation:
+        // a local file can be ready for display before the first
+        // updateUIView, and a callback assigned only there would
+        // never fire, leaving the layer invisible at opacity 0.
+        LoopingVideoView(url: url, playing: playing, onReady: onReady)
+    }
 
     func updateUIView(_ view: LoopingVideoView, context: Context) {
         view.onReady = onReady
         view.playing = playing
+        view.reportReadyIfNeeded()
     }
 
     static func dismantleUIView(_ view: LoopingVideoView, coordinator: ()) { view.stop() }
@@ -141,21 +148,41 @@ final class LoopingVideoView: UIView {
     private var looper: AVPlayerLooper?
     private var readiness: NSKeyValueObservation?
     private var activation: NSObjectProtocol?
+    private var endObserver: NSObjectProtocol?
+    private var reportedReady = false
 
-    init(url: URL) {
+    init(url: URL, playing: Bool = false, onReady: @escaping () -> Void = {}) {
+        self.playing = playing
+        self.onReady = onReady
         super.init(frame: .zero)
         player.isMuted = true
         player.allowsExternalPlayback = false
         player.preventsDisplaySleepDuringVideoPlayback = false
         player.audiovisualBackgroundPlaybackPolicy = .pauses
-        looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: url))
+        let item = AVPlayerItem(url: url)
+        if url.isFileURL {
+            looper = AVPlayerLooper(player: player, templateItem: item)
+        } else {
+            // Remote HLS (artist motion streaming before the file is
+            // cached): AVPlayerLooper does not loop HLS reliably,
+            // so restart the item at its end instead.
+            player.insert(item, after: nil)
+            endObserver = NotificationCenter.default.addObserver(
+                forName: AVPlayerItem.didPlayToEndTimeNotification,
+                object: item, queue: .main) { [weak self] _ in
+                guard let self else { return }
+                self.player.seek(to: .zero)
+                if self.playing { self.player.play() }
+            }
+        }
         let layer = layer as! AVPlayerLayer
         layer.videoGravity = .resizeAspectFill
         layer.player = player
         readiness = layer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] layer, _ in
             guard layer.isReadyForDisplay else { return }
-            DispatchQueue.main.async { self?.onReady() }
+            DispatchQueue.main.async { self?.reportReadyIfNeeded() }
         }
+        apply()
         // The system pauses video players in the background and leaves them so.
         activation = NotificationCenter.default.addObserver(
             forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -165,7 +192,19 @@ final class LoopingVideoView: UIView {
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    deinit { if let activation { NotificationCenter.default.removeObserver(activation) } }
+    deinit {
+        if let activation { NotificationCenter.default.removeObserver(activation) }
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+    }
+
+    /// Fires onReady once, including when the layer was already
+    /// ready before the callback was (re)assigned.
+    func reportReadyIfNeeded() {
+        guard !reportedReady, (layer as? AVPlayerLayer)?.isReadyForDisplay == true else { return }
+        reportedReady = true
+        RunLog.info(.playback, "动态视频首帧就绪，开始显示")
+        onReady()
+    }
 
     private func apply() { playing ? player.play() : player.pause() }
 

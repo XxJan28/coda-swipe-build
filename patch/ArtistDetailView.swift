@@ -124,7 +124,12 @@ struct ArtistDetailView: View {
         }
         .task(id: "motion:\(artist?.name ?? "")") {
             guard let artist, usesPhoneHeader,
-                  AppleArtworkResolver.isMotionEnabled else { return }
+                  AppleArtworkResolver.isMotionEnabled else {
+                if artist != nil {
+                    RunLog.info(.playback, "动态歌手头图未启用（phoneHeader=\(usesPhoneHeader)）")
+                }
+                return
+            }
             // Cached file shows at once; a fresh lookup downloads in
             // the background and swaps in when ready. Cancellation
             // (artist changed) drops the result, never the download.
@@ -816,6 +821,8 @@ private struct ArtistImmersiveHero<Actions: View>: View {
     /// finger would swap the hero at maximum pull. Reduce Motion
     /// and Low Power Mode keep the still photo instead.
     private var effectiveMotionVideoURL: URL? {
+        // Reduce Motion / Low Power keep the still photo; both are
+        // system states, logged in the lookup path when they bite.
         guard !reduceMotion, !lowPowerMode else { return nil }
         return isPulling ? frozenMotionVideoURL : motionVideoURL
     }

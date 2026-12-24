@@ -200,10 +200,21 @@ actor AppleArtworkResolver {
     private static func fetchArtistPage(name: String, aliases: [String],
                                         session: URLSession) async throws -> (html: String, id: Int)? {
         let wanted = Set(([name] + aliases).map(RecordingMatcher.normalized).filter { !$0.isEmpty })
-        let hits = try await search(term: name, entity: "musicArtist", session: session)
-        guard let artist = hits.first(where: {
-            $0.artistId != nil && $0.artistName.map { wanted.contains(RecordingMatcher.normalized($0)) } == true
-        }), let id = artist.artistId else { return nil }
+        // Search the name first, then each alias: the catalog may file
+        // the artist under an alias spelling the name search misses.
+        var artist: SearchResponse.Result?
+        for term in [name] + aliases where !term.isEmpty {
+            let hits = try await search(term: term, entity: "musicArtist", session: session)
+            artist = hits.first(where: {
+                $0.artistId != nil && $0.artistName.map { wanted.contains(RecordingMatcher.normalized($0)) } == true
+            })
+            if artist != nil { break }
+        }
+        guard let artist, let id = artist.artistId else {
+            RunLog.info(.playback, "Apple 歌手匹配失败：\(name)")
+            return nil
+        }
+        RunLog.info(.playback, "Apple 歌手匹配成功：\(name) → \(artist.artistName ?? "") (\(id))")
 
         let page = URL(string: "https://music.apple.com/tw/artist/\(id)")!
         let (data, response) = try await session.data(from: page)
@@ -226,10 +237,19 @@ actor AppleArtworkResolver {
         for item in sections.flatMap({ $0["items"] as? [Object] ?? [] }) {
             guard let descriptor = item["contentDescriptor"] as? Object,
                   descriptor["kind"] as? String == "artist",
-                  (descriptor["identifiers"] as? Object)?["storeAdamID"] as? String == String(artistID)
+                  Self.storeAdamID(descriptor) == String(artistID)
             else { continue }
             return item
         }
+        return nil
+    }
+
+    /// storeAdamID arrives as a string today; accept a number too so
+    /// a type flip in Apple's payload cannot silently kill parsing.
+    private static func storeAdamID(_ descriptor: [String: Any]) -> String? {
+        let raw = (descriptor["identifiers"] as? [String: Any])?["storeAdamID"]
+        if let string = raw as? String { return string }
+        if let number = raw as? NSNumber { return number.stringValue }
         return nil
     }
 
@@ -244,13 +264,19 @@ actor AppleArtworkResolver {
         ]
         for (field, crops) in fields {
             let dictionary = (item[field] as? Object)?["dictionary"] as? Object
-            for crop in crops {
+            RunLog.info(.playback, "Apple 动态头图字段 \(field)：\(dictionary?.keys.sorted().joined(separator: ",") ?? "无")")
+            // Known crop names first, then any other crop Apple adds:
+            // a renamed crop must not read as "no video".
+            let ordered = crops + (dictionary?.keys.sorted().filter { !crops.contains($0) } ?? [])
+            for crop in ordered {
                 if let video = (dictionary?[crop] as? Object)?["video"] as? String,
                    video.hasPrefix("https://") {
+                    RunLog.info(.playback, "Apple 动态头图命中 \(field).\(crop)")
                     return video
                 }
             }
         }
+        RunLog.info(.playback, "Apple 动态头图无视频（歌手 \(artistID)）")
         return nil
     }
 
