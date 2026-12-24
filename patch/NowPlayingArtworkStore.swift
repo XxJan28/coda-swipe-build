@@ -22,6 +22,11 @@ final class NowPlayingArtworkStore: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private var artworkURL: String?
     private var artworkIsNeeded = false
+    /// Identity for the Apple cover lookup; pictures only.
+    private var trackTitle = ""
+    private var trackArtist = ""
+    private var trackAlbum = ""
+    private var trackDuration: TimeInterval = 0
 
     init(
         player: PlayerService?,
@@ -34,6 +39,10 @@ final class NowPlayingArtworkStore: ObservableObject {
         guard let player else { return }
         player.$currentTrack
             .sink { [weak self] track in
+                self?.trackTitle = track?.name ?? ""
+                self?.trackArtist = track?.artists.first?.name ?? ""
+                self?.trackAlbum = track?.album.name ?? ""
+                self?.trackDuration = track?.duration ?? 0
                 self?.update(trackID: track?.id, artworkURL: track?.album.picUrl)
             }
             .store(in: &cancellables)
@@ -88,7 +97,15 @@ final class NowPlayingArtworkStore: ObservableObject {
         )
         self.request = request
         let imageLoader = imageLoader
+        let title = trackTitle, artist = trackArtist, album = trackAlbum, duration = trackDuration
         loadTask = Task { [weak self] in
+            // Apple high-resolution cover in parallel; the original loads
+            // first so the page never waits on the lookup.
+            let appleTask = Task { () -> URL? in
+                guard AppleArtworkResolver.isEnabled else { return nil }
+                return await AppleArtworkResolver.shared.cover(
+                    title: title, artist: artist, album: album, duration: duration)
+            }
             let image = await imageLoader(request.imageURL) { [weak self] preview in
                 guard !Task.isCancelled, let self, self.request == request else { return }
                 self.artwork = preview
@@ -100,10 +117,16 @@ final class NowPlayingArtworkStore: ObservableObject {
                 return
             }
 
-            self.loadTask = nil
             guard let image else { return }
             self.artwork = image
             self.colors = ArtworkPalette.extract(from: image, cacheKey: request.artworkURL)
+            if let appleURL = await appleTask.value, appleURL != request.imageURL,
+               let appleImage = await imageLoader(appleURL, { _ in }),
+               !Task.isCancelled, self.request == request {
+                self.artwork = appleImage
+                self.colors = ArtworkPalette.extract(from: appleImage, cacheKey: appleURL.absoluteString)
+            }
+            if self.request == request { self.loadTask = nil }
         }
     }
 

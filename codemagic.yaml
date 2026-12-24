@@ -72,6 +72,9 @@ workflows:
           cp patch/TrackList.swift coda/Sources/Coda/Features/Shared/TrackList.swift
           cp patch/SongCollectionSplitPage.swift coda/Sources/Coda/Features/Detail/SongCollectionSplitPage.swift
           cp patch/AppNavigationBarBackground.swift coda/Sources/Coda/Features/Shared/AppNavigationBarBackground.swift
+          cp patch/AppleArtwork.swift coda/Sources/Coda/Core/AppleArtwork.swift
+          cp patch/SettingsManager.swift coda/Sources/Coda/Core/Storage/SettingsManager.swift
+          cp patch/SettingsView.swift coda/Sources/Coda/Features/Pages/SettingsView.swift
       - name: Build unsigned iOS IPA
         script: |
           set -e

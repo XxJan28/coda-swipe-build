@@ -1,0 +1,281 @@
+import Foundation
+import SwiftUI
+
+/// Apple Music artwork (artist photos and album covers) matched from public
+/// Apple endpoints: the iTunes Search API for identity and the public artist
+/// web page for the artist photo. No account, token or payment is involved,
+/// and only picture URLs come back — playback, lyrics and source resolution
+/// never see this. A match must be strict (same normalized title/artist,
+/// plus album or duration agreement for covers); anything doubtful returns
+/// nil and the caller keeps the plugin's original picture.
+actor AppleArtworkResolver {
+    static let shared = AppleArtworkResolver()
+
+    static let settingKey = "settings.appleArtwork"
+    /// On unless the user turned it off in Settings.
+    nonisolated static var isEnabled: Bool {
+        UserDefaults.standard.object(forKey: settingKey) as? Bool ?? true
+    }
+
+    private struct Entry: Codable {
+        var url: String?
+        var checkedAt: Date
+    }
+
+    private static let positiveLifetime: TimeInterval = 30 * 86_400
+    private static let negativeLifetime: TimeInterval = 7 * 86_400
+    private static let failureLifetime: TimeInterval = 5 * 60
+
+    private let session: URLSession
+    private let indexURL: URL
+    private var entries: [String: Entry]
+    private var failures: [String: Date] = [:]
+    private var inflight: [String: Task<String?, Never>] = [:]
+
+    init(session: URLSession = AppleArtworkResolver.defaultSession,
+         directory: URL = CodaPaths.networkCache) {
+        self.session = session
+        indexURL = directory.appendingPathComponent("apple-artwork-index.json")
+        entries = (try? JSONDecoder().decode([String: Entry].self,
+                                             from: Data(contentsOf: indexURL))) ?? [:]
+    }
+
+    static let defaultSession: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 12
+        configuration.timeoutIntervalForResource = 30
+        // Low Data Mode: no lookups at all, original pictures show.
+        configuration.allowsConstrainedNetworkAccess = false
+        configuration.httpAdditionalHeaders = [
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+        ]
+        return URLSession(configuration: configuration)
+    }()
+
+    // MARK: Public lookups
+
+    /// The Apple Music artist photo for this exact artist name (aliases are
+    /// accepted spellings), or nil to keep the original.
+    func artistArtwork(name: String, aliases: [String] = []) async -> URL? {
+        let key = "artist|\(RecordingMatcher.normalized(name))"
+        guard !RecordingMatcher.normalized(name).isEmpty else { return nil }
+        return await resolve(key) { [session] in
+            try await Self.fetchArtistArtwork(name: name, aliases: aliases, session: session)
+        }
+    }
+
+    /// The Apple high-resolution cover for this song, or nil to keep the
+    /// original. `duration` is in seconds, 0 when unknown.
+    func cover(title: String, artist: String, album: String, duration: TimeInterval = 0) async -> URL? {
+        let key = "cover|\(RecordingMatcher.normalized(artist))|\(RecordingMatcher.normalized(album))|\(RecordingMatcher.normalized(title))"
+        guard !RecordingMatcher.normalized(title).isEmpty,
+              !RecordingMatcher.normalized(artist).isEmpty else { return nil }
+        return await resolve(key) { [session] in
+            try await Self.fetchCover(title: title, artist: artist, album: album,
+                                      duration: duration, session: session)
+        }
+    }
+
+    private func resolve(_ key: String,
+                         fetch: @escaping @Sendable () async throws -> String?) async -> URL? {
+        guard Self.isEnabled else { return nil }
+        if let entry = entries[key] {
+            let age = Date().timeIntervalSince(entry.checkedAt)
+            if entry.url != nil, age < Self.positiveLifetime { return entry.url.flatMap(URL.init(string:)) }
+            if entry.url == nil, age < Self.negativeLifetime { return nil }
+        }
+        if let failed = failures[key], Date().timeIntervalSince(failed) < Self.failureLifetime {
+            return nil
+        }
+        if let running = inflight[key] { return await running.value.flatMap(URL.init(string:)) }
+        let task = Task<String?, Never> {
+            do {
+                let found = try await fetch()
+                await self.store(found, for: key)
+                return found
+            } catch {
+                await self.noteFailure(key)
+                return nil
+            }
+        }
+        inflight[key] = task
+        let result = await task.value
+        if inflight[key] == task { inflight[key] = nil }
+        return result.flatMap(URL.init(string:))
+    }
+
+    private func store(_ url: String?, for key: String) {
+        entries[key] = Entry(url: url, checkedAt: Date())
+        failures[key] = nil
+        entries = entries.filter {
+            Date().timeIntervalSince($0.value.checkedAt)
+                < ($0.value.url != nil ? Self.positiveLifetime : Self.negativeLifetime)
+        }
+        try? FileManager.default.createDirectory(at: indexURL.deletingLastPathComponent(),
+                                                 withIntermediateDirectories: true)
+        try? JSONEncoder().encode(entries).write(to: indexURL, options: .atomic)
+    }
+
+    private func noteFailure(_ key: String) { failures[key] = Date() }
+
+    // MARK: Fetching
+
+    struct SearchResponse: Decodable {
+        struct Result: Decodable {
+            var wrapperType: String?
+            var artistId: Int?
+            var artistName: String?
+            var trackName: String?
+            var collectionName: String?
+            var trackTimeMillis: Int?
+            var artworkUrl100: String?
+        }
+        var results: [Result]
+    }
+
+    /// The Taiwan storefront carries the full Chinese catalog; the mainland
+    /// one returns no songs at all. Names come back in Traditional script,
+    /// which `RecordingMatcher.normalized` folds to Simplified.
+    private static func search(term: String, entity: String, session: URLSession) async throws -> [SearchResponse.Result] {
+        var components = URLComponents(string: "https://itunes.apple.com/search")!
+        components.queryItems = [
+            URLQueryItem(name: "term", value: term),
+            URLQueryItem(name: "entity", value: entity),
+            URLQueryItem(name: "country", value: "TW"),
+            URLQueryItem(name: "limit", value: "10"),
+        ]
+        let (data, response) = try await session.data(from: components.url!)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            throw URLError(.badServerResponse)
+        }
+        return try JSONDecoder().decode(SearchResponse.self, from: data).results
+    }
+
+    private static func fetchArtistArtwork(name: String, aliases: [String],
+                                           session: URLSession) async throws -> String? {
+        let wanted = Set(([name] + aliases).map(RecordingMatcher.normalized).filter { !$0.isEmpty })
+        let hits = try await search(term: name, entity: "musicArtist", session: session)
+        guard let artist = hits.first(where: {
+            $0.artistId != nil && $0.artistName.map { wanted.contains(RecordingMatcher.normalized($0)) } == true
+        }), let id = artist.artistId else { return nil }
+
+        let page = URL(string: "https://music.apple.com/tw/artist/\(id)")!
+        let (data, response) = try await session.data(from: page)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            throw URLError(.badServerResponse)
+        }
+        return artistArtworkURL(inPage: String(decoding: data, as: UTF8.self), artistID: id)
+    }
+
+    /// The artist header's artwork template from the page's embedded data,
+    /// preferring the wide crop Apple made for artist pages.
+    static func artistArtworkURL(inPage html: String, artistID: Int) -> String? {
+        guard let marker = html.range(of: "id=\"serialized-server-data\""),
+              let open = html.range(of: ">", range: marker.upperBound..<html.endIndex),
+              let close = html.range(of: "</script>", range: open.upperBound..<html.endIndex),
+              let root = try? JSONSerialization.jsonObject(
+                with: Data(html[open.upperBound..<close.lowerBound].utf8)) else { return nil }
+        typealias Object = [String: Any]
+        let pages = root as? [Object] ?? (root as? Object)?["data"] as? [Object]
+        let sections = (pages?.first?["data"] as? Object)?["sections"] as? [Object] ?? []
+        for item in sections.flatMap({ $0["items"] as? [Object] ?? [] }) {
+            guard let descriptor = item["contentDescriptor"] as? Object,
+                  descriptor["kind"] as? String == "artist",
+                  (descriptor["identifiers"] as? Object)?["storeAdamID"] as? String == String(artistID)
+            else { continue }
+            for field in ["wideArtwork", "artwork", "circleArtwork"] {
+                if let template = ((item[field] as? Object)?["dictionary"] as? Object)?["url"] as? String,
+                   let url = filledTemplate(template) {
+                    return url
+                }
+            }
+            return nil
+        }
+        return nil
+    }
+
+    private static func filledTemplate(_ template: String) -> String? {
+        guard template.hasPrefix("https://") else { return nil }
+        return template.replacingOccurrences(of: "{w}x{h}{c}.{f}", with: "1200x1200bb.jpg")
+    }
+
+    private static func fetchCover(title: String, artist: String, album: String,
+                                   duration: TimeInterval, session: URLSession) async throws -> String? {
+        let target = RecordingTarget(title: title, artists: [artist], album: album, duration: duration)
+        let songs = try await search(term: "\(title) \(artist)", entity: "song", session: session)
+        if let found = pickCover(from: songs, target: target) { return found }
+        // The song may be filed under a compilation; the album itself is
+        // still a strict identity for its cover.
+        guard !album.isEmpty else { return nil }
+        let albums = try await search(term: "\(album) \(artist)", entity: "album", session: session)
+        return pickAlbumCover(from: albums, target: target)
+    }
+
+    /// Strict cover identity: same base title, main artist credited, and
+    /// either the same album or a near-identical length. Among those, the
+    /// same-album hit wins; a wrong cover is worse than the original.
+    static func pickCover(from results: [SearchResponse.Result], target: RecordingTarget) -> String? {
+        var best: (score: Double, url: String)?
+        for result in results {
+            guard let track = result.trackName, let artist = result.artistName,
+                  let artwork = result.artworkUrl100,
+                  let match = RecordingMatcher.titleMatch(track, target: target), match.sameBase,
+                  RecordingMatcher.creditsMainArtist([artist], target: target) else { continue }
+            let sameAlbum = !target.album.isEmpty
+                && RecordingTitle(result.collectionName ?? "").base == target.album
+            let seconds = Double(result.trackTimeMillis ?? 0) / 1000
+            let sameLength = target.duration > 0 && seconds > 0 && abs(seconds - target.duration) <= 3
+            guard sameAlbum || sameLength else { continue }
+            let score = (sameAlbum ? 20.0 : 0) + (sameLength ? 10.0 : 0) + (match.exact ? 4 : 0)
+            if best == nil || score > best!.score {
+                best = (score, upgradedArtworkURL(artwork))
+            }
+        }
+        return best?.url
+    }
+
+    static func pickAlbumCover(from results: [SearchResponse.Result], target: RecordingTarget) -> String? {
+        for result in results {
+            guard let collection = result.collectionName, let artist = result.artistName,
+                  let artwork = result.artworkUrl100,
+                  RecordingTitle(collection).base == target.album, !target.album.isEmpty,
+                  RecordingMatcher.creditsMainArtist([artist], target: target) else { continue }
+            return upgradedArtworkURL(artwork)
+        }
+        return nil
+    }
+
+    /// `…/100x100bb.jpg` serves any square size from the same path.
+    static func upgradedArtworkURL(_ url: String) -> String {
+        url.replacingOccurrences(of: "100x100bb", with: "1200x1200bb")
+    }
+}
+
+/// A track cover that swaps in the Apple high-resolution artwork once a
+/// strict match lands, and otherwise keeps the original picture.
+struct AppleCoverImage: View {
+    let original: URL?
+    let title: String
+    let artist: String
+    var album: String = ""
+    var duration: TimeInterval = 0
+    var animated: Bool = true
+
+    @State private var appleURL: URL?
+    @State private var resolvedKey: String?
+
+    private var key: String { "\(artist)|\(album)|\(title)" }
+
+    var body: some View {
+        CachedAsyncImage(url: resolvedKey == key ? (appleURL ?? original) : original,
+                         animated: animated)
+            .task(id: key) {
+                guard AppleArtworkResolver.isEnabled else { return }
+                let found = await AppleArtworkResolver.shared.cover(
+                    title: title, artist: artist, album: album, duration: duration)
+                guard !Task.isCancelled else { return }
+                appleURL = found
+                resolvedKey = key
+            }
+    }
+}

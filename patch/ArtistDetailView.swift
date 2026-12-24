@@ -11,6 +11,13 @@ struct ArtistDetailView: View {
     let artistID: Int
 
     @State private var artist: ArtistSummary?
+    /// Apple Music artist photo when a strict name match exists; the hero
+    /// and page background prefer it, everything else keeps the original.
+    @State private var appleArtworkURL: String?
+    @State private var appleArtworkArtistName: String?
+    private var heroPicUrl: String? {
+        appleArtworkArtistName == artist?.name ? (appleArtworkURL ?? artist?.picUrl) : artist?.picUrl
+    }
     @State private var hotSongs: [Track] = []
     @StateObject private var albumPages = HorizontalPageSource<AlbumSummary>(pageSize: 60)
     private var albums: [AlbumSummary] { albumPages.items.filter { !$0.isEPOrSingle } }
@@ -86,7 +93,7 @@ struct ArtistDetailView: View {
                 }
             }
         }
-        .modifier(DetailArtworkBackground(artworkURL: artist?.picUrl, immersiveDark: usesPhoneHeader, saturation: usesPhoneHeader ? 1.35 : 1))
+        .modifier(DetailArtworkBackground(artworkURL: heroPicUrl, immersiveDark: usesPhoneHeader, saturation: usesPhoneHeader ? 1.35 : 1))
         .loadingCrossfade(artist == nil && isLoading)
         .musicLibraryNavigationTitle(artist?.name ?? String(localized: "歌手"), enabled: true)
         #if os(iOS)
@@ -102,6 +109,14 @@ struct ArtistDetailView: View {
         }
         .panelRefresh(key: "artist:\(artistID):\(account.libraryRevision):\(MusicProviderContext.shared.authenticationKey ?? "guest")") {
             await load(force: $0)
+        }
+        .task(id: artist?.name ?? "") {
+            guard let artist, AppleArtworkResolver.isEnabled else { return }
+            let found = await AppleArtworkResolver.shared.artistArtwork(
+                name: artist.name, aliases: artist.alias)
+            guard !Task.isCancelled else { return }
+            appleArtworkURL = found?.absoluteString
+            appleArtworkArtistName = artist.name
         }
         .safeAreaInset(edge: .top) {
             PanelRefreshFailure(message: artist == nil ? nil : errorMessage) { Task { await load() } }
@@ -239,7 +254,7 @@ struct ArtistDetailView: View {
     /// aspect ratio, and it dissolves into the page color with the
     /// name and action row centered over that fade.
     private func immersiveHeader(_ artist: ArtistSummary) -> some View {
-        ArtistImmersiveHero(artist: artist) {
+        ArtistImmersiveHero(artist: artist, picUrlOverride: heroPicUrl) {
             immersiveActions(artist)
         }
         .padding(.bottom, -Theme.Spacing.small)
@@ -733,6 +748,8 @@ struct ArtistSectionView: View {
 /// layout, blur, face detection or color work happens per scroll frame.
 private struct ArtistImmersiveHero<Actions: View>: View {
     let artist: ArtistSummary
+    var picUrlOverride: String? = nil
+    private var picUrl: String? { picUrlOverride ?? artist.picUrl }
     @ViewBuilder var actions: () -> Actions
 
     @Environment(\.detailViewportHeight) private var viewportHeight
@@ -752,7 +769,7 @@ private struct ArtistImmersiveHero<Actions: View>: View {
     @State private var measuredWidth: CGFloat = 0
 
     private var currentLayout: ArtistHeroPhotoLayout? {
-        heroLayoutURL == artist.picUrl?.resizedImageURL(1536) ? heroLayout : nil
+        heroLayoutURL == picUrl?.resizedImageURL(1536) ? heroLayout : nil
     }
 
     var body: some View {
@@ -788,7 +805,7 @@ private struct ArtistImmersiveHero<Actions: View>: View {
                 // layer, anchored at the top and offset up by the pull
                 // so the photo keeps covering the screen top while its
                 // bottom edge stays exactly at the hero's bottom.
-                ArtistHeroPhoto(picUrl: artist.picUrl,
+                ArtistHeroPhoto(picUrl: picUrl,
                                 metrics: local,
                                 pageColor: pageColor,
                                 reduceTransparency: reduceTransparency)
@@ -829,8 +846,8 @@ private struct ArtistImmersiveHero<Actions: View>: View {
                     .onChange(of: geometry.size.width) { measuredWidth = $0 }
             }
         }
-        .task(id: artist.picUrl ?? "") {
-            guard let url = artist.picUrl?.resizedImageURL(1536) else {
+        .task(id: picUrl ?? "") {
+            guard let url = picUrl?.resizedImageURL(1536) else {
                 heroLayoutURL = nil
                 heroLayout = nil
                 return

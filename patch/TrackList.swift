@@ -391,11 +391,11 @@ struct TrackRow: View {
     @ViewBuilder
     private var artworkImage: some View {
         if isCompact {
-            CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(160), animated: false)
+            AppleCoverImage(original: track.album.picUrl?.resizedImageURL(160), title: track.name, artist: track.artists.first?.name ?? "", album: track.album.name, duration: track.duration, animated: false)
                 .frame(width: artworkSize, height: artworkSize)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous))
         } else {
-            CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(96), animated: false)
+            AppleCoverImage(original: track.album.picUrl?.resizedImageURL(96), title: track.name, artist: track.artists.first?.name ?? "", album: track.album.name, duration: track.duration, animated: false)
                 .frame(width: style == .likedMusic ? 48 : 42, height: style == .likedMusic ? 48 : 42)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous))
         }

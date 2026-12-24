@@ -618,7 +618,7 @@ private struct MiniPlayerPagingSummary: View {
     }
 
     private func artwork(track: Track?) -> some View {
-        CachedAsyncImage(url: track?.album.picUrl?.resizedImageURL(128))
+        AppleCoverImage(original: track?.album.picUrl?.resizedImageURL(128), title: track?.name ?? "", artist: track?.artists.first?.name ?? "", album: track?.album.name ?? "", duration: track?.duration ?? 0)
             .frame(width: artworkSize, height: artworkSize)
             .clipShape(RoundedRectangle(cornerRadius: artworkSize * 0.15, style: .continuous))
             .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
