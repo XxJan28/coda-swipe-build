@@ -236,13 +236,40 @@ struct DetailArtworkBackground: ViewModifier {
         } else {
             return Color(.sRGB, red: 0.13, green: 0.13, blue: 0.13, opacity: 1)
         }
+        // A near-gray bottom edge (dark group photos, B&W shots) used
+        // to collapse to flat black-gray. Borrow a little of the whole
+        // photo's hue when the bottom edge has almost none of its own,
+        // then boost saturation harder the weaker it starts, so the
+        // page keeps a color identity without inventing one for truly
+        // monochrome photos.
+        var blended = source
+        let bottomChroma = max(source.red, source.green, source.blue)
+            - min(source.red, source.green, source.blue)
+        if bottomChroma < 0.09 {
+            let whole = palette.sourceComponents
+            let wholeWeight = (0.09 - bottomChroma) / 0.09 * 0.45
+            blended = (source.red * (1 - wholeWeight) + whole.red * wholeWeight,
+                       source.green * (1 - wholeWeight) + whole.green * wholeWeight,
+                       source.blue * (1 - wholeWeight) + whole.blue * wholeWeight)
+        }
+        let chroma = max(blended.red, blended.green, blended.blue)
+            - min(blended.red, blended.green, blended.blue)
+        let boost = chroma < 0.05 ? 2.4 : (chroma < 0.14 ? 1.9 : min(max(saturation, 1), 1.5))
         var components = DetailArtworkAssets.saturatedComponents(
-            red: source.red, green: source.green, blue: source.blue,
-            saturation: min(max(saturation, 1), 1.35))
+            red: blended.red, green: blended.green, blue: blended.blue,
+            saturation: boost)
+        // Land luminance in a band with visible depth: bright photos
+        // scale down for white text, near-black ones lift a little so
+        // the page isn't a flat black slab behind the list.
         let luminance = components.red * 0.2126 + components.green * 0.7152 + components.blue * 0.0722
-        if luminance > 0.16 {
-            let factor = (0.16 / luminance).squareRoot()
+        if luminance > 0.17 {
+            let factor = (0.17 / luminance).squareRoot()
             components = (components.red * factor, components.green * factor, components.blue * factor)
+        } else if luminance < 0.085, luminance > 0.001 {
+            let factor = min(0.085 / luminance, 1.9)
+            components = (min(components.red * factor, 1),
+                          min(components.green * factor, 1),
+                          min(components.blue * factor, 1))
         }
         return Color(.sRGB, red: components.red, green: components.green,
                      blue: components.blue, opacity: 1)
