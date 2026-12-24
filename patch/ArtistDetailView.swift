@@ -832,7 +832,7 @@ private struct ArtistImmersiveHero<Actions: View>: View {
                 if let cached = ImageCache.shared.cachedImage(for: url),
                    cached.size.width > 0 {
                     heroLayout = ArtistHeroPhotoLayout(
-                        aspectRatio: Double(cached.size.height / cached.size.width))
+                        aspectRatio: ArtistHeroPhotoLayout.displayedAspectRatio(of: cached))
                 } else {
                     heroLayout = nil
                 }
@@ -858,6 +858,29 @@ struct ArtistHeroPhotoLayout: Equatable, Sendable {
     /// Distance from the photo's top edge to the face's top, as a
     /// fraction of the photo height (Vision boxes are bottom-origin).
     var singleFaceTopFraction: Double? = nil
+
+    /// Displayed height/width from the pixel dimensions plus the
+    /// orientation flag. `UIImage.size` alone proved unreliable for
+    /// rotated renditions (a portrait group photo measured as
+    /// landscape, so the hero sized a short wide frame and the photo
+    /// landed as a narrow strip); pixels + orientation always agree
+    /// with what SwiftUI actually draws.
+    static func displayedAspectRatio(of image: PlatformImage) -> Double {
+        guard let cg = image.cgImageRef, cg.width > 0, cg.height > 0 else {
+            return image.size.width > 0
+                ? Double(image.size.height / image.size.width) : 1
+        }
+        var w = Double(cg.width), h = Double(cg.height)
+        #if os(iOS)
+        switch image.imageOrientation {
+        case .left, .right, .leftMirrored, .rightMirrored:
+            swap(&w, &h)
+        default:
+            break
+        }
+        #endif
+        return min(max(h / w, 0.4), 2.5)
+    }
 }
 
 /// Resting geometry of the hero, derived once from the photo aspect
@@ -873,6 +896,10 @@ struct ArtistHeroMetrics: Equatable {
     let photoWidth: CGFloat
     let photoHeight: CGFloat
     let cropTop: CGFloat
+    /// How far the foreground photo is pushed down so faces at the
+    /// top corners clear the back/share glass buttons; the blurred
+    /// backdrop fills the strip this opens at the top.
+    let photoOffsetY: CGFloat
     let isShrunk: Bool
 
     static func make(width: CGFloat, viewportHeight: CGFloat,
@@ -886,19 +913,22 @@ struct ArtistHeroMetrics: Equatable {
         let fullHeight = width * aspect
 
         // Single-person close-up: shrink until the face stands 35% of
-        // the (capped) photo area. Guarded to genuinely large single
-        // faces in portrait/square photos — a group shot where Vision
-        // only found one small face must never shrink into a narrow
-        // strip with black sides.
+        // the (capped) photo area. Guarded hard: only a genuinely
+        // large single face (over a fifth of the photo both ways)
+        // counts — a group shot where Vision only found one face must
+        // never shrink into a narrow strip with empty sides.
         var scale: CGFloat = 1
         if let layout, aspect <= 1.35,
            let faceHeight = layout.singleFaceHeightFraction,
            let faceWidth = layout.singleFaceWidthFraction,
-           faceHeight >= 0.16, faceWidth >= 0.16 {
+           faceHeight >= 0.22, faceWidth >= 0.22 {
             let displayedFace = fullHeight * CGFloat(faceHeight)
             let limit = maxPhotoArea * 0.35
             if displayedFace > limit {
-                scale = max(0.6, limit / displayedFace)
+                // Floor at 0.78: shrinking further reads as a narrow
+                // ID-photo strip with hard rectangle edges, however
+                // well feathered; a slightly larger face is better.
+                scale = max(0.78, limit / displayedFace)
             }
         }
         let isShrunk = scale < 0.999
@@ -938,6 +968,7 @@ struct ArtistHeroMetrics: Equatable {
                                  photoWidth: photoWidth,
                                  photoHeight: photoHeight,
                                  cropTop: cropTop,
+                                 photoOffsetY: 40,
                                  isShrunk: isShrunk)
     }
 }
@@ -983,12 +1014,21 @@ private struct ArtistHeroPhoto: View, Equatable {
                        height: metrics.photoAreaHeight + 48,
                        alignment: .top)
                 .clipped()
-                .blur(radius: 14)
-                .saturation(1.2)
-                .scaleEffect(1.12)
-                .overlay(Color.black.opacity(0.22))
+                .blur(radius: metrics.isShrunk ? 24 : 14)
+                .saturation(1.25)
+                .scaleEffect(metrics.isShrunk ? 1.3 : 1.12)
+                .overlay(Color.black.opacity(metrics.isShrunk ? 0.1 : 0.22))
                 .mask {
-                    LinearGradient(stops: [
+                    // A shrunk close-up sits ON this backdrop: keep the
+                    // same-photo blur present around all its edges so
+                    // the feathered photo melts into it instead of
+                    // floating on flat page color.
+                    LinearGradient(stops: metrics.isShrunk ? [
+                        .init(color: .black, location: 0),
+                        .init(color: .black, location: 0.72),
+                        .init(color: .black.opacity(0.4), location: 0.92),
+                        .init(color: .clear, location: 0.99),
+                    ] : [
                         .init(color: .black, location: 0),
                         .init(color: .black, location: 0.52),
                         .init(color: .black.opacity(0.35), location: 0.8),
@@ -1047,25 +1087,21 @@ private struct ArtistHeroPhoto: View, Equatable {
     /// clipped to the photo area and alpha-faded at its bottom.
     private func foregroundLayer(url: URL?, smallURL: URL?) -> some View {
         ZStack(alignment: .top) {
-            CachedAsyncImage(url: url, animated: false, contentMode: .fill,
-                             alignment: .top) { Color.clear }
-                .frame(width: metrics.photoWidth, height: metrics.photoHeight,
-                       alignment: .top)
-                .clipped()
+            ArtistHeroFillImage(url: url, width: metrics.photoWidth,
+                                height: metrics.photoHeight)
                 .mask { sideFeatherMask }
-                .offset(y: -metrics.cropTop)
+                .mask { edgeFeatherMask }
+                .offset(y: metrics.photoOffsetY - metrics.cropTop)
             if !reduceTransparency {
                 // Progressive blur, kept narrow and cheap: the small
                 // rendition at the same geometry, masked into only
                 // the bottom sliver of the photo area.
-                CachedAsyncImage(url: smallURL, animated: false,
-                                 contentMode: .fill, alignment: .top) { Color.clear }
-                    .frame(width: metrics.photoWidth, height: metrics.photoHeight,
-                           alignment: .top)
-                    .clipped()
+                ArtistHeroFillImage(url: smallURL, width: metrics.photoWidth,
+                                    height: metrics.photoHeight)
                     .blur(radius: 6)
                     .mask { sideFeatherMask }
-                    .offset(y: -metrics.cropTop)
+                    .mask { edgeFeatherMask }
+                    .offset(y: metrics.photoOffsetY - metrics.cropTop)
                     .frame(width: metrics.width, height: metrics.photoAreaHeight,
                            alignment: .top)
                     .clipped()
@@ -1109,12 +1145,83 @@ private struct ArtistHeroPhoto: View, Equatable {
         if metrics.isShrunk && !reduceTransparency {
             LinearGradient(stops: [
                 .init(color: .clear, location: 0),
-                .init(color: .black, location: 0.14),
-                .init(color: .black, location: 0.86),
+                .init(color: .black, location: 0.22),
+                .init(color: .black, location: 0.78),
                 .init(color: .clear, location: 1),
             ], startPoint: .leading, endPoint: .trailing)
         } else {
             Color.black
+        }
+    }
+
+    /// Top/bottom edge feather for a shrunk close-up, intersected
+    /// with the side feather so no rectangle edge or corner of the
+    /// photo survives against the blurred backdrop.
+    @ViewBuilder
+    private var edgeFeatherMask: some View {
+        if metrics.isShrunk && !reduceTransparency {
+            LinearGradient(stops: [
+                .init(color: .clear, location: 0),
+                .init(color: .black, location: 0.16),
+                .init(color: .black, location: 0.84),
+                .init(color: .clear, location: 1),
+            ], startPoint: .top, endPoint: .bottom)
+        } else {
+            Color.black
+        }
+    }
+}
+
+/// Foreground hero photo that fills its frame by construction: the
+/// frame is put directly on the `Image` with `scaledToFill`, so a
+/// portrait photo always spans the full frame width and crops
+/// vertically. (Routing through `CachedAsyncImage`'s ZStack let the
+/// image settle at fit size inside the frame — portrait group photos
+/// landed as a narrow centered strip with empty sides.)
+private struct ArtistHeroFillImage: View {
+    let url: URL?
+    let width: CGFloat
+    let height: CGFloat
+    @State private var imageState: CachedImageState
+
+    init(url: URL?, width: CGFloat, height: CGFloat) {
+        self.url = url
+        self.width = width
+        self.height = height
+        let seeded = url.flatMap { ImageCache.shared.cachedImage(for: $0) }
+        _imageState = State(initialValue: CachedImageState(url: url, image: seeded))
+    }
+
+    var body: some View {
+        let image = imageState.image(for: url)
+            ?? url.flatMap { ImageCache.shared.cachedImage(for: $0) }
+        Group {
+            if let image {
+                Image(platformImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Color.clear
+            }
+        }
+        .frame(width: width, height: height, alignment: .top)
+        .clipped()
+        .task(id: url) {
+            guard let url else {
+                imageState = CachedImageState()
+                return
+            }
+            let memoryHit = ImageCache.shared.cachedImage(for: url)
+            if imageState.url != url || memoryHit != nil {
+                imageState = CachedImageState(url: url, image: memoryHit)
+            }
+            guard memoryHit == nil else { return }
+            let cached = await ImageCache.shared.image(for: url) { preview in
+                guard !Task.isCancelled else { return }
+                imageState.finish(preview, for: url)
+            }
+            guard !Task.isCancelled, let cached else { return }
+            imageState.finish(cached, for: url)
         }
     }
 }
@@ -1161,7 +1268,7 @@ actor ArtistHeroFaceProvider {
               let cgImage = image.cgImageRef else {
             return nil
         }
-        let aspectRatio = Double(image.size.height / image.size.width)
+        let aspectRatio = ArtistHeroPhotoLayout.displayedAspectRatio(of: image)
         // Exactly one face counts as a single-person close-up; group
         // photos and faceless photos keep the full-width layout.
         var layout = ArtistHeroPhotoLayout(aspectRatio: aspectRatio)
