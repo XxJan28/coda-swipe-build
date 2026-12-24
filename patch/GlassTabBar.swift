@@ -2,15 +2,16 @@ import QuartzCore
 import SwiftUI
 
 enum IOSTab: Hashable {
-    case home, search, library
+    case home, radio, library, search
 }
 
 extension IOSTab {
     /// Bottom navigation order shared by iPhone and compact windows.
     static let barItems: [GlassTabBar.Item] = [
-        .init(tab: .home, title: "推荐", icon: "house"),
-        .init(tab: .search, title: "探索", icon: "safari"),
-        .init(tab: .library, title: "音乐库", icon: NavigationSymbol.library),
+        .init(tab: .home, title: "主页", icon: "house"),
+        .init(tab: .radio, title: "广播", icon: "antenna.radiowaves.left.and.right"),
+        .init(tab: .library, title: "资料库", icon: NavigationSymbol.library),
+        .init(tab: .search, title: "搜索", icon: "magnifyingglass"),
     ]
 }
 
@@ -294,7 +295,8 @@ struct IOSMiniPlayerBar: View {
 
     // Cover, type, control sizes and spacing follow MeloX's iOS mini player.
     private var content: some View {
-        HStack(spacing: presentation.isInline ? 8 : 10) {
+        HStack(spacing: presentation.isInline ? 8 : 10,
+                showsNext: !presentation.isInline) {
             Button(action: showNowPlaying) {
                 MiniPlayerPagingSummary(
                     currentTrack: frozenTrack ?? player.currentTrack,
@@ -660,6 +662,7 @@ private struct MiniPlayerControls: View, Equatable {
     let tint: Color
     let drawsBackground: Bool
     let spacing: CGFloat
+    var showsNext: Bool = true
 
     @EnvironmentObject private var player: PlayerService
 
@@ -675,6 +678,7 @@ private struct MiniPlayerControls: View, Equatable {
             && lhs.tint == rhs.tint
             && lhs.drawsBackground == rhs.drawsBackground
             && lhs.spacing == rhs.spacing
+            && lhs.showsNext == rhs.showsNext
     }
 
     private var tapSuppressed: Bool { Date() < suppressTapUntil }
@@ -686,10 +690,12 @@ private struct MiniPlayerControls: View, Equatable {
                                   height: 44, action: { guard !tapSuppressed else { return }; player.togglePlayPause() })
                 .padding(-4)
 
+            if showsNext {
             PlayerTransportButton(icon: "forward.fill", label: "下一首", size: 20,
                                   width: 44, tint: tint, height: 44, action: { guard !tapSuppressed else { return }; player.next() })
                 .padding(-4)
                 .transition(drawsBackground ? .identity : .opacity)
+            }
         }
     }
 }
@@ -705,7 +711,8 @@ enum LandscapeShortcut: Hashable {
     var icon: String {
         switch self {
         case .tab(.home): return "house"
-        case .tab(.search): return "safari"
+        case .tab(.radio): return "antenna.radiowaves.left.and.right"
+        case .tab(.search): return "magnifyingglass"
         case .tab(.library): return NavigationSymbol.library
         case .library(.cloud): return "icloud"
         case .library(.recents): return "clock"
@@ -716,9 +723,10 @@ enum LandscapeShortcut: Hashable {
 
     var title: String {
         switch self {
-        case .tab(.home): return String(localized: "推荐")
-        case .tab(.search): return String(localized: "探索")
-        case .tab(.library): return String(localized: "音乐库")
+        case .tab(.home): return String(localized: "主页")
+        case .tab(.radio): return String(localized: "广播")
+        case .tab(.search): return String(localized: "搜索")
+        case .tab(.library): return String(localized: "资料库")
         case .library(.cloud): return String(localized: "云盘")
         case .library(.recents): return String(localized: "最近")
         case .library(.downloaded): return String(localized: "下载")
