@@ -85,6 +85,7 @@ jobs:
           cp patch/NowPlayingMotionCover.swift coda/Sources/Coda/Features/Player/NowPlayingMotionCover.swift
           cp patch/IOSMainWindow.swift coda/Sources/Coda/Features/IOSMainWindow.swift
           cp patch/MainWindow.swift coda/Sources/Coda/Features/MainWindow.swift
+          cp patch/ShakeToRotate.swift coda/Sources/Coda/Features/Shared/ShakeToRotate.swift
       - name: Build unsigned iOS IPA
         run: |
           xcodebuild -version
