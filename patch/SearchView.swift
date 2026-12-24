@@ -332,6 +332,7 @@ struct SearchView: View {
     @EnvironmentObject private var account: AccountStore
     @State private var searchText: String = ""
     @State private var searchKeywords: [String] = []
+    @State private var searchHistory: [String] = UserDefaults.standard.stringArray(forKey: "searchHistory") ?? []
     @FocusState private var searchFocused: Bool
     @Binding private var focusRequested: Bool
     /// Explore tab shows the 精选 shelves; the search tab must not, or two
@@ -352,6 +353,7 @@ struct SearchView: View {
     var body: some View {
         searchPage
         .onSubmit(of: .search) {
+            recordHistory(searchText)
             session.setQuery(searchText)
             #if os(iOS)
             if UIDevice.current.userInterfaceIdiom == .pad, iPadChrome == .legacy {
@@ -475,7 +477,7 @@ struct SearchView: View {
             VStack(alignment: .leading, spacing: Theme.Spacing.section) {
                 #if os(iOS)
                 AppTabRootTitleHeader(pageGapBelow: Theme.Spacing.section + 8)
-                if UIDevice.current.userInterfaceIdiom == .pad || phoneLayout.isEnabled {
+                if !showsExploreShelves, (UIDevice.current.userInterfaceIdiom == .pad || phoneLayout.isEnabled) {
                     inlineSearchField
                         .padding(.horizontal, phoneLayout.contentInset)
                         .pageHeaderTopPadding(8)
@@ -489,7 +491,11 @@ struct SearchView: View {
                         .aboveHorizontalScroller()
                 }
                 #endif
-                if MusicProviderContext.shared.current.supports(.searchSuggestions) {
+                if !showsExploreShelves, searchText.trimmingCharacters(in: .whitespaces).isEmpty {
+                    searchHomeSections
+                }
+                if !showsExploreShelves, !searchText.trimmingCharacters(in: .whitespaces).isEmpty,
+                   MusicProviderContext.shared.current.supports(.searchSuggestions) {
                     keywordChips
                         .accessibilityElement(children: .contain)
                         .accessibilityIdentifier("searchKeywordChips")
@@ -509,7 +515,7 @@ struct SearchView: View {
                             .contentCrossfade(on: session.scope)
                     } else if showsExploreShelves {
                         // 探索 has no separate 精选 page in any layout: browse here.
-                        ExploreShelves()
+                        ExplorePageView()
                     }
                 }
                 // Tapping the page body below the field ends text input;
@@ -555,6 +561,74 @@ struct SearchView: View {
         .animation(.easeOut(duration: 0.2), value: searchKeywords)
     }
 
+    private func recordHistory(_ keyword: String) {
+        let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        searchHistory.removeAll { $0 == trimmed }
+        searchHistory.insert(trimmed, at: 0)
+        searchHistory = Array(searchHistory.prefix(20))
+        UserDefaults.standard.set(searchHistory, forKey: "searchHistory")
+    }
+
+    private var searchHomeSections: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.section) {
+            if !searchHistory.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("最近搜索").font(.headline)
+                        Spacer()
+                        Button("清除") {
+                            searchHistory = []
+                            UserDefaults.standard.removeObject(forKey: "searchHistory")
+                        }
+                        .font(.subheadline)
+                    }
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 10, alignment: .leading)], alignment: .leading, spacing: 10) {
+                        ForEach(searchHistory, id: \.self) { keyword in
+                            HStack(spacing: 4) {
+                                Button(keyword) { applyKeyword(keyword) }
+                                    .lineLimit(1)
+                                Button {
+                                    searchHistory.removeAll { $0 == keyword }
+                                    UserDefaults.standard.set(searchHistory, forKey: "searchHistory")
+                                } label: {
+                                    Image(systemName: "xmark").font(.caption2)
+                                        .frame(width: 28, height: 28)
+                                        .contentShape(Rectangle())
+                                }
+                                .accessibilityLabel("删除\(keyword)")
+                            }
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 36)
+                            .background(.primary.opacity(0.06), in: Capsule())
+                        }
+                    }
+                }
+            }
+            if !searchKeywords.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("热搜").font(.headline)
+                    ForEach(Array(searchKeywords.enumerated()), id: \.element) { index, keyword in
+                        Button { applyKeyword(keyword) } label: {
+                            HStack(spacing: 12) {
+                                Text("\(index + 1)")
+                                    .font(.headline)
+                                    .foregroundStyle(index < 3 ? Color.blue : .secondary)
+                                    .frame(width: 24)
+                                Text(keyword).foregroundStyle(.primary)
+                                Spacer()
+                            }
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, Theme.Layout.contentInset)
+    }
+
     private func resultsSource(aggregating: Bool) -> SearchKindRoute.Source {
         guard aggregating else { return .current }
         if case .platform(let provider) = session.scope { return .platform(provider) }
@@ -564,6 +638,7 @@ struct SearchView: View {
     /// End text input before replacing the query: an active iPad input
     /// session can otherwise keep its own text and swallow the chip tap.
     private func applyKeyword(_ keyword: String) {
+        recordHistory(keyword)
         searchFocused = false
         searchText = keyword
         session.setQuery(keyword)
@@ -589,7 +664,7 @@ private struct SearchTabPicker: View {
     var body: some View {
         Picker("", selection: $model.tab) {
             ForEach(SearchViewModel.Tab.allCases.filter { SearchViewModel.supports($0, provider: MusicProviderContext.shared.current) }) { tab in
-                Text(LocalizedStringKey(tab.rawValue)).tag(tab)
+                Text(tab == .songs ? "歌曲" : tab.rawValue).tag(tab)
             }
         }
         .pickerStyle(.segmented)
@@ -951,4 +1026,121 @@ private struct SearchResultsView: View {
 private enum SearchLayout {
     static let songRows = 5
     static let artistSize: CGFloat = 128
+}
+
+
+/// 探索：分类卡片、排行榜、新歌速递、热门歌单。无搜索框。
+/// 数据走搜索接口（可靠），不再依赖精选货架结算（曾长期暂无歌单）。
+struct ExplorePageView: View {
+    @Environment(\.openDestination) private var openDestination
+    @State private var chartSongs: [Track] = []
+    @State private var newSongs: [Track] = []
+    @State private var hotPlaylists: [PlaylistSummary] = []
+    @State private var isLoading = false
+    @State private var loadError: String?
+
+    private struct Category: Identifiable {
+        let title: String
+        let keyword: String
+        let color: Color
+        var id: String { title }
+    }
+    private let categories: [Category] = [
+        .init(title: "国语流行", keyword: "国语流行", color: .pink),
+        .init(title: "K-Pop", keyword: "K-Pop", color: .pink),
+        .init(title: "国际流行", keyword: "欧美流行", color: .pink),
+        .init(title: "粤语流行", keyword: "粤语", color: .pink),
+        .init(title: "嘻哈 / 说唱", keyword: "说唱", color: .blue),
+        .init(title: "睡觉", keyword: "睡眠", color: .purple),
+        .init(title: "C-Pop", keyword: "华语流行", color: .pink),
+        .init(title: "R&B", keyword: "R&B", color: .purple),
+        .init(title: "工作时间", keyword: "工作", color: .green),
+        .init(title: "古典音乐", keyword: "古典", color: .purple),
+        .init(title: "健身", keyword: "健身", color: .orange),
+        .init(title: "怀旧", keyword: "怀旧经典", color: .brown),
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.section) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+                ForEach(categories) { category in
+                    Button {
+                        openDestination(.searchKind(SearchKindRoute(query: category.keyword, kind: .playlists, source: .current)))
+                    } label: {
+                        ZStack(alignment: .bottomLeading) {
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(category.color.gradient)
+                            Text(category.title)
+                                .font(.headline)
+                                .foregroundStyle(.white)
+                                .padding(14)
+                        }
+                        .frame(height: 104)
+                        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(category.title)
+                }
+            }
+            .padding(.horizontal, Theme.Layout.contentInset)
+
+            if isLoading, chartSongs.isEmpty, hotPlaylists.isEmpty {
+                ProgressView().frame(maxWidth: .infinity, minHeight: 160)
+            } else if let loadError, chartSongs.isEmpty, hotPlaylists.isEmpty {
+                ErrorStateView(message: loadError) { Task { await load(force: true) } }
+                    .frame(minHeight: 200)
+            } else {
+                if !chartSongs.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("排行榜").font(.title3.bold())
+                            .padding(.horizontal, Theme.Layout.contentInset)
+                        MusicTrackPanel(tracks: Array(chartSongs.prefix(10)))
+                    }
+                }
+                if !newSongs.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("新歌速递").font(.title3.bold())
+                            .padding(.horizontal, Theme.Layout.contentInset)
+                        MusicTrackPanel(tracks: Array(newSongs.prefix(10)))
+                    }
+                }
+                if !hotPlaylists.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("热门歌单").font(.title3.bold())
+                            .padding(.horizontal, Theme.Layout.contentInset)
+                        CardGrid {
+                            ForEach(hotPlaylists) { playlist in
+                                NavigationLink(value: Destination.playlist(playlist.id)) {
+                                    PlaylistCoverCard(playlist: playlist)
+                                }
+                                .buttonStyle(.cardPress)
+                            }
+                        }
+                        .padding(.horizontal, Theme.Layout.contentInset)
+                    }
+                }
+            }
+        }
+        .task { await load() }
+    }
+
+    private func load(force: Bool = false) async {
+        guard force || (chartSongs.isEmpty && hotPlaylists.isEmpty), !isLoading else { return }
+        isLoading = true
+        loadError = nil
+        defer { isLoading = false }
+        do {
+            async let chart = MusicLibrary.search("排行榜", type: .songs, limit: 10, offset: 0)
+            async let fresh = MusicLibrary.search("新歌", type: .songs, limit: 10, offset: 0)
+            async let hot = MusicLibrary.search("热门歌单", type: .playlists, limit: 12, offset: 0)
+            let result = try await (chart, fresh, hot)
+            guard !Task.isCancelled else { return }
+            chartSongs = result.0.songs ?? []
+            newSongs = result.1.songs ?? []
+            hotPlaylists = result.2.playlists ?? []
+            if chartSongs.isEmpty, hotPlaylists.isEmpty { loadError = "暂无内容" }
+        } catch {
+            if !Task.isCancelled { loadError = error.localizedDescription }
+        }
+    }
 }
