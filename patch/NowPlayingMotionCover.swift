@@ -147,6 +147,8 @@ final class LoopingVideoView: UIView {
     private let player = AVQueuePlayer()
     private var looper: AVPlayerLooper?
     private var readiness: NSKeyValueObservation?
+    private var itemStatus: NSKeyValueObservation?
+    private var timeObserver: Any?
     private var activation: NSObjectProtocol?
     private var endObserver: NSObjectProtocol?
     private var reportedReady = false
@@ -160,6 +162,18 @@ final class LoopingVideoView: UIView {
         player.preventsDisplaySleepDuringVideoPlayback = false
         player.audiovisualBackgroundPlaybackPolicy = .pauses
         let item = AVPlayerItem(url: url)
+        if !url.isFileURL {
+            // Start streaming at the first usable frame instead of
+            // waiting to minimize stalling: this is a short silent
+            // loop behind a still photo, not feature playback.
+            item.preferredForwardBufferDuration = 2
+            player.automaticallyWaitsToMinimizeStalling = false
+        }
+        itemStatus = item.observe(\.status, options: [.new]) { item, _ in
+            if item.status == .failed {
+                RunLog.warning(.playback, "动态视频播放失败：\(item.error.map { RunLog.describe($0) } ?? "未知")")
+            }
+        }
         if url.isFileURL {
             looper = AVPlayerLooper(player: player, templateItem: item)
         } else {
@@ -182,6 +196,16 @@ final class LoopingVideoView: UIView {
             guard layer.isReadyForDisplay else { return }
             DispatchQueue.main.async { self?.reportReadyIfNeeded() }
         }
+        // First-frame readiness via playback time as well as the
+        // layer flag: a streamed item can be visibly playing while
+        // isReadyForDisplay never flips, which left the layer at
+        // opacity 0 behind the still photo.
+        timeObserver = player.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.25, preferredTimescale: 600),
+            queue: .main) { [weak self] time in
+            guard time.seconds > 0.1 else { return }
+            self?.reportReadyIfNeeded(force: true)
+        }
         apply()
         // The system pauses video players in the background and leaves them so.
         activation = NotificationCenter.default.addObserver(
@@ -199,8 +223,9 @@ final class LoopingVideoView: UIView {
 
     /// Fires onReady once, including when the layer was already
     /// ready before the callback was (re)assigned.
-    func reportReadyIfNeeded() {
-        guard !reportedReady, (layer as? AVPlayerLayer)?.isReadyForDisplay == true else { return }
+    func reportReadyIfNeeded(force: Bool = false) {
+        guard !reportedReady,
+              force || (layer as? AVPlayerLayer)?.isReadyForDisplay == true else { return }
         reportedReady = true
         RunLog.info(.playback, "动态视频首帧就绪，开始显示")
         onReady()
@@ -209,6 +234,8 @@ final class LoopingVideoView: UIView {
     private func apply() { playing ? player.play() : player.pause() }
 
     func stop() {
+        if let timeObserver { player.removeTimeObserver(timeObserver) }
+        timeObserver = nil
         looper?.disableLooping()
         player.pause()
         player.removeAllItems()

@@ -34,6 +34,7 @@ final class ArtistMotionStore {
     /// Network failures are only held for a while, and never saved.
     private var failures: [String: Date] = [:]
     private var inflight: [String: Task<URL?, Error>] = [:]
+    private var downloading: Set<String> = []
 
     init(directory: URL = CodaPaths.networkCache.appendingPathComponent("artist-motion", isDirectory: true),
          fetcher: MotionCoverFetcher = .init(),
@@ -46,10 +47,12 @@ final class ArtistMotionStore {
     }
 
     private static func index(in directory: URL) -> URL {
-        // v2: v1 could hold a wrong "no video" verdict from the
-        // first build (whole-file download gating playback); those
-        // entries must not suppress the header for a week.
-        directory.appendingPathComponent("index-v2.json")
+        // v3: v2 could still hold wrong "no video" verdicts from
+        // builds where playback never actually started (every
+        // artist looked static on device, BIGBANG/EXO included,
+        // though Apple carries their videos). Those verdicts must
+        // not suppress the header; start clean.
+        directory.appendingPathComponent("index-v3.json")
     }
 
     static func key(name: String) -> String? {
@@ -74,7 +77,7 @@ final class ArtistMotionStore {
     /// visit would start again; the caller checks cancellation
     /// before showing anything, so a late result never lands on the
     /// wrong artist.
-    func video(name: String, aliases: [String] = []) async -> URL? {
+    func video(name: String, aliases: [String] = [], force: Bool = false) async -> URL? {
         guard AppleArtworkResolver.isMotionEnabled, let key = Self.key(name: name) else {
             RunLog.info(.playback, "动态歌手头图跳过：开关关或歌手名为空（\(name)）")
             return nil
@@ -88,12 +91,16 @@ final class ArtistMotionStore {
             if !url.isFileURL { cacheInBackground(name: name, key: key, playlist: url) }
             return url
         }
-        if isCurrent(entries[key]) {
+        // Pull-to-refresh (force) re-asks Apple even when a recent
+        // "no video" verdict or failure is on file; a cached video
+        // above still returns at once, so viewed artists never
+        // re-lookup just to play.
+        if !force, isCurrent(entries[key]) {
             RunLog.info(.playback, "动态歌手头图负缓存命中（\(name)）")
             return nil
         }
-        RunLog.info(.playback, "动态歌手头图查找开始（\(name)）")
-        if let failed = failures[key], now().timeIntervalSince(failed) < Self.failureLifetime {
+        RunLog.info(.playback, "动态歌手头图查找开始（\(name)\(force ? "，强制重查" : "")）")
+        if !force, let failed = failures[key], now().timeIntervalSince(failed) < Self.failureLifetime {
             return nil
         }
         let task = inflight[key] ?? Task { try await self.load(name: name, aliases: aliases, key: key) }
@@ -134,7 +141,9 @@ final class ArtistMotionStore {
         // would collide across artists, so key it by the lookup key.
         let file = key.replacingOccurrences(of: "|", with: "-") + ".mp4"
         let url = directory.appendingPathComponent(file)
-        guard !FileManager.default.fileExists(atPath: url.path) else { return }
+        guard !FileManager.default.fileExists(atPath: url.path),
+              !downloading.contains(key) else { return }
+        downloading.insert(key)
         let fetcher = self.fetcher
         Task { [weak self] in
             do {
@@ -143,8 +152,11 @@ final class ArtistMotionStore {
             } catch {
                 RunLog.warning(.playback, "动态歌手头图缓存下载失败（\(name)）：\(RunLog.describe(error))，继续流式播放")
             }
+            await self?.noteDownloadFinished(key: key)
         }
     }
+
+    private func noteDownloadFinished(key: String) { downloading.remove(key) }
 
     private func noteCached(name: String, key: String, file: String, playlist: URL) {
         entries[key] = Entry(file: file, playlist: playlist.absoluteString,

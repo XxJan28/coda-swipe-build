@@ -19,6 +19,13 @@ struct ArtistDetailView: View {
     /// so a late download can never land on the next artist.
     @State private var motionVideoURL: URL?
     @State private var motionVideoArtistName: String?
+    /// Bumped to re-run the motion lookup: pull-to-refresh forces a
+    /// fresh ask, and re-entering the page retries a lookup that
+    /// failed or was cancelled last time (same-name task id alone
+    /// would never re-run).
+    @State private var motionAttempt = 0
+    @State private var motionForceLookup = false
+    @State private var motionAttemptedName: String?
     private var heroPicUrl: String? {
         appleArtworkArtistName == artist?.name ? (appleArtworkURL ?? artist?.picUrl) : artist?.picUrl
     }
@@ -122,28 +129,39 @@ struct ArtistDetailView: View {
             appleArtworkURL = found?.absoluteString
             appleArtworkArtistName = artist.name
         }
-        .task(id: "motion:\(artist?.name ?? "")") {
+        .task(id: "motion:\(artist?.name ?? ""):\(motionAttempt)") {
             guard let artist, usesPhoneHeader,
                   AppleArtworkResolver.isMotionEnabled else {
                 if artist != nil {
-                    RunLog.info(.playback, "动态歌手头图未启用（phoneHeader=\(usesPhoneHeader)）")
+                    RunLog.info(.playback, "动态歌手头图未启用（phoneHeader=\(usesPhoneHeader)，开关=\(AppleArtworkResolver.isMotionEnabled)）")
                 }
                 return
             }
-            // Cached file shows at once; a fresh lookup downloads in
-            // the background and swaps in when ready. Cancellation
-            // (artist changed) drops the result, never the download.
-            if let cached = ArtistMotionStore.shared.cached(name: artist.name) {
-                motionVideoURL = cached
-                motionVideoArtistName = artist.name
-                return
-            }
+            // Always go through the store: a viewed artist's cached
+            // file/playlist returns at once (and a playlist-only
+            // entry kicks off the file download for next time),
+            // while a fresh lookup streams as soon as it matches.
+            // Cancellation (artist changed) drops the result, never
+            // the download.
             if motionVideoArtistName != artist.name { motionVideoURL = nil }
+            let force = motionForceLookup
+            motionForceLookup = false
             let found = await ArtistMotionStore.shared.video(
-                name: artist.name, aliases: artist.alias)
-            guard !Task.isCancelled, let found else { return }
+                name: artist.name, aliases: artist.alias, force: force)
+            guard !Task.isCancelled else { return }
+            motionAttemptedName = artist.name
+            guard let found else { return }
             motionVideoURL = found
             motionVideoArtistName = artist.name
+        }
+        .onAppear {
+            // Returning to a page whose lookup already ran and
+            // found nothing (failure, cancellation, stale verdict):
+            // ask again instead of staying static forever.
+            if let artist, motionVideoURL == nil,
+               motionAttemptedName == artist.name {
+                motionAttempt += 1
+            }
         }
         .safeAreaInset(edge: .top) {
             PanelRefreshFailure(message: artist == nil ? nil : errorMessage) { Task { await load() } }
@@ -209,6 +227,12 @@ struct ArtistDetailView: View {
 
     private func load(force: Bool = true) async {
         guard !isUpdatingFollow else { return }
+        if force, artist != nil {
+            // Pull-to-refresh also re-asks Apple for the motion
+            // header, bypassing any "no video" verdict on file.
+            motionForceLookup = true
+            motionAttempt += 1
+        }
         let binding = MusicProviderContext.shared.authenticationKey
         if authentication != binding {
             authentication = binding; isFollowed = false; similar = []
@@ -1060,7 +1084,12 @@ private struct ArtistImmersiveHero<Actions: View>: View {
                 pendingLayout = nil
             }
         }
-        .onAppear { lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled }
+        .onAppear {
+            lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
+            if reduceMotion || lowPowerMode {
+                RunLog.info(.playback, "动态歌手头图静态显示（减弱动态=\(reduceMotion)，低电量=\(lowPowerMode)）")
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(
             for: .NSProcessInfoPowerStateDidChange)) { _ in
             lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
@@ -1528,6 +1557,14 @@ private struct ArtistHeroVideoLayer: View {
         .opacity(readyURL == url ? 1 : 0)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+        .task(id: url) {
+            // Still invisible after a while: say so in the log
+            // instead of failing silently behind the still photo.
+            try? await Task.sleep(for: .seconds(8))
+            if readyURL != url {
+                RunLog.warning(.playback, "动态歌手头图 8 秒未就绪（\(url.isFileURL ? "本地文件" : "流式")），保持静态图")
+            }
+        }
     }
 }
 #endif
