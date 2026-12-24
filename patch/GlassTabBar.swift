@@ -295,8 +295,7 @@ struct IOSMiniPlayerBar: View {
 
     // Cover, type, control sizes and spacing follow MeloX's iOS mini player.
     private var content: some View {
-        HStack(spacing: presentation.isInline ? 8 : 10,
-                showsNext: !presentation.isInline) {
+        HStack(spacing: presentation.isInline ? 8 : 10) {
             Button(action: showNowPlaying) {
                 MiniPlayerPagingSummary(
                     currentTrack: frozenTrack ?? player.currentTrack,
@@ -327,7 +326,8 @@ struct IOSMiniPlayerBar: View {
                 suppressTapUntil: suppressTapUntil,
                 tint: ink ?? PlayerControlAppearance.barTint,
                 drawsBackground: presentation.drawsBackground,
-                spacing: presentation.isInline ? 8 : 10)
+                spacing: presentation.isInline ? 8 : 10,
+                showsNext: !presentation.isInline)
             .equatable()
         }
         .padding(.horizontal, presentation.isInline ? 8 : 12)
