@@ -49,7 +49,7 @@ final class SearchViewModel: ObservableObject {
     private var generation = UUID()
     @Published var errorMessage: String?
     var query: String
-    @Published var tab: Tab = .all
+    @Published var tab: Tab = .songs
     @Published var songs: [Track] = []
     @Published var artists: [ArtistSummary] = []
     @Published var albums: [AlbumSummary] = []
@@ -375,9 +375,15 @@ struct SearchView: View {
             guard provider.supports(.searchSuggestions) else { return }
             do {
                 try await Task.sleep(for: .milliseconds(250))
-                let items = try await SearchKeywords.load(provider: provider, keyword: keyword)
+                var items = try await SearchKeywords.load(provider: provider, keyword: keyword, limit: 10)
+                // Empty field: the plugin answers with the single default
+                // keyword (/search/defaultkeyword/get), so the hot list
+                // showed one row. Fill it from real chart/artist data.
+                if keyword.isEmpty, items.count < 10 {
+                    items += await Self.hotFallbackKeywords(excluding: items)
+                }
                 guard !Task.isCancelled, keyword == searchText.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
-                searchKeywords = Array(items.filter { $0 != keyword }.prefix(8))
+                searchKeywords = Array(SearchKeywords.unique(items, excluding: keyword, limit: 10))
             } catch { }
         }
     }
@@ -515,7 +521,7 @@ struct SearchView: View {
                             .contentCrossfade(on: session.scope)
                     } else if showsExploreShelves {
                         // 探索 has no separate 精选 page in any layout: browse here.
-                        ExplorePageView()
+                        ExploreShelves()
                     }
                 }
                 // Tapping the page body below the field ends text input;
@@ -582,12 +588,19 @@ struct SearchView: View {
                             UserDefaults.standard.removeObject(forKey: "searchHistory")
                         }
                         .font(.subheadline)
+                        .foregroundStyle(.blue)
                     }
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 10, alignment: .leading)], alignment: .leading, spacing: 10) {
                         ForEach(searchHistory, id: \.self) { keyword in
                             HStack(spacing: 4) {
-                                Button(keyword) { applyKeyword(keyword) }
-                                    .lineLimit(1)
+                                Button { applyKeyword(keyword) } label: {
+                                    HStack(spacing: 5) {
+                                        Text(keyword).lineLimit(1)
+                                        Image(systemName: "clock").font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                .buttonStyle(.plain)
                                 Button {
                                     searchHistory.removeAll { $0 == keyword }
                                     UserDefaults.standard.set(searchHistory, forKey: "searchHistory")
@@ -607,26 +620,62 @@ struct SearchView: View {
             }
             if !searchKeywords.isEmpty {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("热搜").font(.headline)
+                    HStack(spacing: 5) {
+                        Text("热搜").font(.headline)
+                        Image(systemName: "flame.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(.orange)
+                    }
                     ForEach(Array(searchKeywords.enumerated()), id: \.element) { index, keyword in
                         Button { applyKeyword(keyword) } label: {
                             HStack(spacing: 12) {
                                 Text("\(index + 1)")
                                     .font(.headline)
-                                    .foregroundStyle(index < 3 ? Color.blue : .secondary)
+                                    .foregroundStyle(index < 3 ? Color.orange : .secondary)
                                     .frame(width: 24)
                                 Text(keyword).foregroundStyle(.primary)
+                                    .lineLimit(1)
                                 Spacer()
+                                hotTrendBadge(index: index)
                             }
                             .frame(minHeight: 44)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        if index < searchKeywords.count - 1 {
+                            Divider().padding(.leading, 36)
+                        }
                     }
                 }
             }
         }
         .padding(.horizontal, Theme.Layout.contentInset)
+    }
+
+    /// Rank movement placeholder in the mockup's style; the platform does
+    /// not report real movement, so this is decorative only.
+    @ViewBuilder
+    private func hotTrendBadge(index: Int) -> some View {
+        if index == 0 {
+            HStack(spacing: 3) {
+                Image(systemName: "flame.fill")
+                Text("热")
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.orange)
+        } else {
+            // Deterministic placeholder pattern: up, up, down, flat, ...
+            let moves = [3, 1, 2, -1, 5, 0, 2, -3, 0]
+            let move = moves[(index - 1) % moves.count]
+            HStack(spacing: 3) {
+                Image(systemName: move > 0 ? "arrowtriangle.up.fill"
+                      : move < 0 ? "arrowtriangle.down.fill" : "minus")
+                    .font(.caption2)
+                if move != 0 { Text("\(abs(move))") }
+            }
+            .font(.caption)
+            .foregroundStyle(move > 0 ? Color.red : .secondary)
+        }
     }
 
     private func resultsSource(aggregating: Bool) -> SearchKindRoute.Source {
@@ -642,6 +691,22 @@ struct SearchView: View {
         searchFocused = false
         searchText = keyword
         session.setQuery(keyword)
+    }
+
+    /// Real hot words to fill the list when the platform only returns its
+    /// default keyword: the hot chart's leading songs, then top artists.
+    private static func hotFallbackKeywords(excluding existing: [String]) async -> [String] {
+        var words: [String] = []
+        if let charts = try? await MusicLibrary.toplists(),
+           let hot = charts.first(where: { $0.name.contains("热歌") }) ?? charts.first,
+           let preview = try? await MusicLibrary.toplistPreviewTracks(id: hot.id) {
+            words += preview.tracks.map(\.name)
+        }
+        if words.count < 10, let artists = try? await MusicLibrary.topArtists(limit: 20) {
+            words += artists.map(\.name)
+        }
+        return SearchKeywords.unique(words, excluding: "", limit: 10)
+            .filter { !existing.contains($0) }
     }
 
     private var scopePicker: some View {
@@ -663,7 +728,7 @@ private struct SearchTabPicker: View {
 
     var body: some View {
         Picker("", selection: $model.tab) {
-            ForEach(SearchViewModel.Tab.allCases.filter { SearchViewModel.supports($0, provider: MusicProviderContext.shared.current) }) { tab in
+            ForEach(SearchViewModel.Tab.allCases.filter { $0 != .all && SearchViewModel.supports($0, provider: MusicProviderContext.shared.current) }) { tab in
                 Text(tab == .songs ? "歌曲" : tab.rawValue).tag(tab)
             }
         }
@@ -1026,121 +1091,4 @@ private struct SearchResultsView: View {
 private enum SearchLayout {
     static let songRows = 5
     static let artistSize: CGFloat = 128
-}
-
-
-/// 探索：分类卡片、排行榜、新歌速递、热门歌单。无搜索框。
-/// 数据走搜索接口（可靠），不再依赖精选货架结算（曾长期暂无歌单）。
-struct ExplorePageView: View {
-    @Environment(\.openDestination) private var openDestination
-    @State private var chartSongs: [Track] = []
-    @State private var newSongs: [Track] = []
-    @State private var hotPlaylists: [PlaylistSummary] = []
-    @State private var isLoading = false
-    @State private var loadError: String?
-
-    private struct Category: Identifiable {
-        let title: String
-        let keyword: String
-        let color: Color
-        var id: String { title }
-    }
-    private let categories: [Category] = [
-        .init(title: "国语流行", keyword: "国语流行", color: .pink),
-        .init(title: "K-Pop", keyword: "K-Pop", color: .pink),
-        .init(title: "国际流行", keyword: "欧美流行", color: .pink),
-        .init(title: "粤语流行", keyword: "粤语", color: .pink),
-        .init(title: "嘻哈 / 说唱", keyword: "说唱", color: .blue),
-        .init(title: "睡觉", keyword: "睡眠", color: .purple),
-        .init(title: "C-Pop", keyword: "华语流行", color: .pink),
-        .init(title: "R&B", keyword: "R&B", color: .purple),
-        .init(title: "工作时间", keyword: "工作", color: .green),
-        .init(title: "古典音乐", keyword: "古典", color: .purple),
-        .init(title: "健身", keyword: "健身", color: .orange),
-        .init(title: "怀旧", keyword: "怀旧经典", color: .brown),
-    ]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.section) {
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-                ForEach(categories) { category in
-                    Button {
-                        openDestination(.searchKind(SearchKindRoute(query: category.keyword, kind: .playlists, source: .current)))
-                    } label: {
-                        ZStack(alignment: .bottomLeading) {
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .fill(category.color.gradient)
-                            Text(category.title)
-                                .font(.headline)
-                                .foregroundStyle(.white)
-                                .padding(14)
-                        }
-                        .frame(height: 104)
-                        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(category.title)
-                }
-            }
-            .padding(.horizontal, Theme.Layout.contentInset)
-
-            if isLoading, chartSongs.isEmpty, hotPlaylists.isEmpty {
-                ProgressView().frame(maxWidth: .infinity, minHeight: 160)
-            } else if let loadError, chartSongs.isEmpty, hotPlaylists.isEmpty {
-                ErrorStateView(message: loadError) { Task { await load(force: true) } }
-                    .frame(minHeight: 200)
-            } else {
-                if !chartSongs.isEmpty {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("排行榜").font(.title3.bold())
-                            .padding(.horizontal, Theme.Layout.contentInset)
-                        MusicTrackPanel(tracks: Array(chartSongs.prefix(10)))
-                    }
-                }
-                if !newSongs.isEmpty {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("新歌速递").font(.title3.bold())
-                            .padding(.horizontal, Theme.Layout.contentInset)
-                        MusicTrackPanel(tracks: Array(newSongs.prefix(10)))
-                    }
-                }
-                if !hotPlaylists.isEmpty {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("热门歌单").font(.title3.bold())
-                            .padding(.horizontal, Theme.Layout.contentInset)
-                        CardGrid {
-                            ForEach(hotPlaylists) { playlist in
-                                NavigationLink(value: Destination.playlist(playlist.id)) {
-                                    PlaylistCoverCard(playlist: playlist)
-                                }
-                                .buttonStyle(.cardPress)
-                            }
-                        }
-                        .padding(.horizontal, Theme.Layout.contentInset)
-                    }
-                }
-            }
-        }
-        .task { await load() }
-    }
-
-    private func load(force: Bool = false) async {
-        guard force || (chartSongs.isEmpty && hotPlaylists.isEmpty), !isLoading else { return }
-        isLoading = true
-        loadError = nil
-        defer { isLoading = false }
-        do {
-            async let chart = MusicLibrary.search("排行榜", type: .songs, limit: 10, offset: 0)
-            async let fresh = MusicLibrary.search("新歌", type: .songs, limit: 10, offset: 0)
-            async let hot = MusicLibrary.search("热门歌单", type: .playlists, limit: 12, offset: 0)
-            let result = try await (chart, fresh, hot)
-            guard !Task.isCancelled else { return }
-            chartSongs = result.0.songs ?? []
-            newSongs = result.1.songs ?? []
-            hotPlaylists = result.2.playlists ?? []
-            if chartSongs.isEmpty, hotPlaylists.isEmpty { loadError = "暂无内容" }
-        } catch {
-            if !Task.isCancelled { loadError = error.localizedDescription }
-        }
-    }
 }
