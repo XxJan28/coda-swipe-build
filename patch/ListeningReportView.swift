@@ -45,6 +45,7 @@ struct ListeningReportView: View {
                     EmptyStateView(icon: "chart.bar.xaxis", title: "这段时间还没有听歌记录",
                                    subtitle: "播放歌曲后，这里会生成你的听歌报告")
                         .frame(minHeight: 320)
+                    NetEaseListeningCard()
                 } else {
                     ListeningReportHero(report: report, label: periodLabel, palette: palette) { sharing = true }
                     ListeningTrendCard(report: report)
@@ -52,6 +53,7 @@ struct ListeningReportView: View {
                     topSongs(report)
                     topArtists(report)
                     if report.providers.count > 1 { ListeningProvidersCard(report: report) }
+                    NetEaseListeningCard()
                     footer
                 }
             }
@@ -336,6 +338,150 @@ struct ListeningReportView: View {
         }
         let colors = ArtworkPalette.extract(from: image, cacheKey: url.absoluteString)
         withAnimation(AppAnimation.standard) { palette = colors }
+    }
+}
+
+
+/// NetEase play record from the plugin's `coda.stats@1`
+/// (`/v1/play/record`: weekData / allData, play counts only — the
+/// API carries no durations and no timestamps). Shown as its own
+/// sourced card, never merged into the local totals: the same
+/// plays may already be in the local log, and inventing minutes
+/// from counts would be fabrication. Not logged in (or another
+/// platform without the capability) shows a quiet note instead.
+private struct NetEaseListeningCard: View {
+    @State private var week: [PlayRecordItem]?
+    @State private var all: [PlayRecordItem]?
+    @State private var showAll = false
+    @State private var unavailable = false
+    private let player = PlayerService.shared
+
+    private var shown: [PlayRecordItem] { (showAll ? all : week) ?? [] }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.control) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("网易云听歌记录").font(Theme.Typography.sectionTitle)
+                Spacer()
+                if week != nil {
+                    HStack(spacing: 2) {
+                        ForEach([false, true], id: \.self) { candidate in
+                            Button { showAll = candidate } label: {
+                                Text(candidate ? "全部" : "最近一周")
+                                    .font(.caption.weight(showAll == candidate ? .semibold : .regular))
+                                    .padding(.horizontal, 10)
+                                    .frame(height: 26)
+                                    .background {
+                                        if showAll == candidate {
+                                            Capsule().fill(.background)
+                                                .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
+                                        }
+                                    }
+                                    .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(2)
+                    .background(Capsule().fill(.quaternary.opacity(0.55)))
+                }
+            }
+            .aboveHorizontalScroller()
+            ReportCard(padding: 0) {
+                if let week, let all {
+                    VStack(spacing: 0) {
+                        HStack(spacing: Theme.Spacing.component) {
+                            summary("最近一周", items: week)
+                            summary("全部时间", items: all)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(Theme.Spacing.component)
+                        Divider()
+                        ForEach(Array(shown.prefix(10).enumerated()),
+                                id: \.element.song.id) { index, item in
+                            Button {
+                                player.play(tracks: shown.map(\.song), source: .none,
+                                            startAt: item.song)
+                            } label: {
+                                HStack(spacing: Theme.Spacing.control) {
+                                    Text("\(index + 1)")
+                                        .font(.system(size: 16, weight: .bold, design: .rounded))
+                                        .monospacedDigit()
+                                        .foregroundStyle(index < 3
+                                            ? AnyShapeStyle(Theme.accent)
+                                            : AnyShapeStyle(.secondary))
+                                        .frame(width: 28)
+                                    CachedAsyncImage(
+                                        url: item.song.album.picUrl?.resizedImageURL(128))
+                                        .frame(width: 44, height: 44)
+                                        .clipShape(RoundedRectangle(
+                                            cornerRadius: Theme.Radius.standard,
+                                            style: .continuous))
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(item.song.name)
+                                            .font(Theme.Typography.trackTitle)
+                                            .lineLimit(1)
+                                        Text(item.song.artistNames)
+                                            .font(Theme.Typography.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: Theme.Spacing.small)
+                                    Text("\(item.playCount) 次")
+                                        .font(.subheadline.weight(.semibold))
+                                        .monospacedDigit()
+                                }
+                                .padding(.horizontal, Theme.Spacing.component)
+                                .padding(.vertical, 8)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            if index < min(shown.count, 10) - 1 {
+                                Divider().padding(.leading, 96)
+                            }
+                        }
+                        Text("来源：网易云账号播放记录，仅播放次数（无时长数据），与上方本机统计分开显示、不重复合并。")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(Theme.Spacing.component)
+                    }
+                } else if unavailable {
+                    Text("登录网易云后，这里会显示账号的听歌记录（最近一周与全部时间播放次数）。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .padding(Theme.Spacing.component)
+                } else {
+                    ProgressView()
+                        .frame(maxWidth: .infinity, minHeight: 80)
+                }
+            }
+        }
+        .task {
+            // uid 0 = the plugin session's own account.
+            async let weekItems = MusicLibrary.playRecords(uid: 0, week: true)
+            async let allItems = MusicLibrary.playRecords(uid: 0, week: false)
+            do {
+                let (loadedWeek, loadedAll) = try await (weekItems, allItems)
+                guard !Task.isCancelled else { return }
+                week = loadedWeek
+                all = loadedAll
+            } catch {
+                guard !Task.isCancelled else { return }
+                unavailable = true
+            }
+        }
+    }
+
+    private func summary(_ title: String, items: [PlayRecordItem]) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("\(items.reduce(0) { $0 + $1.playCount }) 次播放")
+                .font(.headline)
+                .monospacedDigit()
+            Text("\(title) · \(items.count) 首歌")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
     }
 }
 

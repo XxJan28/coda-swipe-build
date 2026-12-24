@@ -221,12 +221,13 @@ private struct GeneralSettingsPage: View {
             Section {
                 toggle("Apple 封面与歌手图", detail: "优先用 Apple Music 的歌手图和高清封面，只换图片，不影响播放；匹配不到时显示原图", isOn: $settings.appleArtworkEnabled)
                 if UIDevice.current.userInterfaceIdiom == .phone {
+                    toggle("动态歌手头图", detail: "歌手有 Apple Music 动态视频时在歌手页头图自动播放，没有时显示静态图", isOn: $settings.artistMotionEnabled)
                     toggle("动态封面", detail: "用歌名、歌手与专辑名在 Apple Music 网页匹配动态封面，在播放页大封面中全屏显示", isOn: $settings.motionCoverEnabled)
                 }
             } header: {
                 Text("实验性功能")
             } footer: {
-                Text("动态封面每张专辑的视频约 10 MB，仅下载一次，低数据模式下不下载。匹配不到时显示静态封面。")
+                Text("动态封面与动态歌手头图的视频每个约 10 MB，仅下载一次，低数据模式下不下载。匹配不到时显示静态图。")
             }
         }
         .settingsPageTitle("通用")

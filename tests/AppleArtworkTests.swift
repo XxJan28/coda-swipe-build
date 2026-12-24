@@ -59,4 +59,26 @@ struct AppleArtworkTests {
         // v3 cache: v2's 1200px URLs are dropped for native size.
         #expect(AppleArtworkResolver.indexFileName == "apple-artwork-index-v3.json")
     }
+
+    @Test func artistMotionPrefersSquareVideo() {
+        // Live shape (EXO): videoArtwork.motionArtistSquare1x1.video;
+        // wide only as fallback; null (方大同) means no video.
+        let page = """
+        <html><script id="serialized-server-data">[{"data":{"sections":[{"items":[
+        {"contentDescriptor":{"kind":"artist","identifiers":{"storeAdamID":"657630070"}},
+         "videoArtwork":{"dictionary":{"motionArtistSquare1x1":{"video":"https://mvod.itunes.apple.com/square.m3u8"}},"cropStyle":"sr"},
+         "wideVideoArtwork":{"dictionary":{"motionArtistFullscreen16x9":{"video":"https://mvod.itunes.apple.com/wide.m3u8"}}}}
+        ]}]}}]</script></html>
+        """
+        #expect(AppleArtworkResolver.artistMotionVideoURL(inPage: page, artistID: 657630070)
+            == "https://mvod.itunes.apple.com/square.m3u8")
+        #expect(AppleArtworkResolver.artistMotionVideoURL(inPage: page, artistID: 1) == nil)
+        let still = """
+        <html><script id="serialized-server-data">[{"data":{"sections":[{"items":[
+        {"contentDescriptor":{"kind":"artist","identifiers":{"storeAdamID":"201549024"}},
+         "videoArtwork":null,"wideVideoArtwork":null}
+        ]}]}}]</script></html>
+        """
+        #expect(AppleArtworkResolver.artistMotionVideoURL(inPage: still, artistID: 201549024) == nil)
+    }
 }

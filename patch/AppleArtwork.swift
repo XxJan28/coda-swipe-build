@@ -17,6 +17,13 @@ actor AppleArtworkResolver {
         UserDefaults.standard.object(forKey: settingKey) as? Bool ?? true
     }
 
+    static let motionSettingKey = "settings.artistMotion"
+    /// Dynamic artist header video; on unless turned off (the user
+    /// asked for it to be called automatically when Apple has one).
+    nonisolated static var isMotionEnabled: Bool {
+        UserDefaults.standard.object(forKey: motionSettingKey) as? Bool ?? true
+    }
+
     private struct Entry: Codable {
         var url: String?
         var checkedAt: Date
@@ -67,6 +74,31 @@ actor AppleArtworkResolver {
         return await resolve(key) { [session] in
             try await Self.fetchArtistArtwork(name: name, aliases: aliases, session: session)
         }
+    }
+
+    /// The Apple motion-video playlist for this artist, when the
+    /// artist page carries one. `matched` separates "this artist has
+    /// no motion video" (remember for a week) from "not found in the
+    /// catalog" (retry sooner). Throws on network failure so the
+    /// caller never caches an outage as "no video". The playlist
+    /// lives in the same public page data as the artist photo —
+    /// no web-player token or account is involved (verified live:
+    /// EXO carries motionArtistSquare1x1, 方大同 carries null).
+    struct ArtistMotion: Equatable, Sendable {
+        var playlist: URL?
+        var matched: Bool
+    }
+
+    func artistMotion(name: String, aliases: [String] = []) async throws -> ArtistMotion {
+        guard !RecordingMatcher.normalized(name).isEmpty else {
+            return ArtistMotion(playlist: nil, matched: false)
+        }
+        guard let page = try await Self.fetchArtistPage(name: name, aliases: aliases,
+                                                        session: session) else {
+            return ArtistMotion(playlist: nil, matched: false)
+        }
+        let video = Self.artistMotionVideoURL(inPage: page.html, artistID: page.id)
+        return ArtistMotion(playlist: video.flatMap(URL.init(string:)), matched: true)
     }
 
     /// The Apple high-resolution cover for this song, or nil to keep the
@@ -158,6 +190,15 @@ actor AppleArtworkResolver {
 
     private static func fetchArtistArtwork(name: String, aliases: [String],
                                            session: URLSession) async throws -> String? {
+        guard let page = try await fetchArtistPage(name: name, aliases: aliases,
+                                                   session: session) else { return nil }
+        return artistArtworkURL(inPage: page.html, artistID: page.id)
+    }
+
+    /// Strict identity match, then the public artist page. Nil when
+    /// no catalog artist matches the name exactly.
+    private static func fetchArtistPage(name: String, aliases: [String],
+                                        session: URLSession) async throws -> (html: String, id: Int)? {
         let wanted = Set(([name] + aliases).map(RecordingMatcher.normalized).filter { !$0.isEmpty })
         let hits = try await search(term: name, entity: "musicArtist", session: session)
         guard let artist = hits.first(where: {
@@ -169,14 +210,11 @@ actor AppleArtworkResolver {
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
             throw URLError(.badServerResponse)
         }
-        return artistArtworkURL(inPage: String(decoding: data, as: UTF8.self), artistID: id)
+        return (String(decoding: data, as: UTF8.self), id)
     }
 
-    /// The artist header's artwork template from the page's embedded data.
-    /// `artwork` first: it is the square identity photo Apple Music
-    /// itself crops for the artist page; `wideArtwork`, when present,
-    /// is a landscape banner that leaves a blur strip in the hero.
-    static func artistArtworkURL(inPage html: String, artistID: Int) -> String? {
+    /// The header item for this artist in the page's embedded data.
+    private static func artistHeaderItem(inPage html: String, artistID: Int) -> [String: Any]? {
         guard let marker = html.range(of: "id=\"serialized-server-data\""),
               let open = html.range(of: ">", range: marker.upperBound..<html.endIndex),
               let close = html.range(of: "</script>", range: open.upperBound..<html.endIndex),
@@ -190,20 +228,51 @@ actor AppleArtworkResolver {
                   descriptor["kind"] as? String == "artist",
                   (descriptor["identifiers"] as? Object)?["storeAdamID"] as? String == String(artistID)
             else { continue }
-            for field in ["artwork", "wideArtwork", "circleArtwork"] {
-                let dictionary = (item[field] as? Object)?["dictionary"] as? Object
-                // Log each field's real size so a landscape-first
-                // regression is visible in the console, not guessed.
-                print("[AppleArtwork] artist \(artistID) \(field): "
-                      + "\(dictionary?["width"] ?? "nil")x\(dictionary?["height"] ?? "nil")")
-                if let template = dictionary?["url"] as? String,
-                   let url = filledTemplate(template,
-                                            nativeWidth: dictionary?["width"] as? Int,
-                                            nativeHeight: dictionary?["height"] as? Int) {
-                    return url
+            return item
+        }
+        return nil
+    }
+
+    /// The motion header playlist: square first (cropped to the
+    /// portrait hero, like the square photo), wide only as fallback.
+    static func artistMotionVideoURL(inPage html: String, artistID: Int) -> String? {
+        guard let item = artistHeaderItem(inPage: html, artistID: artistID) else { return nil }
+        typealias Object = [String: Any]
+        let fields: [(String, [String])] = [
+            ("videoArtwork", ["motionArtistSquare1x1"]),
+            ("wideVideoArtwork", ["motionArtistFullscreen16x9", "motionArtistWide16x9"]),
+        ]
+        for (field, crops) in fields {
+            let dictionary = (item[field] as? Object)?["dictionary"] as? Object
+            for crop in crops {
+                if let video = (dictionary?[crop] as? Object)?["video"] as? String,
+                   video.hasPrefix("https://") {
+                    return video
                 }
             }
-            return nil
+        }
+        return nil
+    }
+
+    /// The artist header's artwork template from the page's embedded data.
+    /// `artwork` first: it is the square identity photo Apple Music
+    /// itself crops for the artist page; `wideArtwork`, when present,
+    /// is a landscape banner that leaves a blur strip in the hero.
+    static func artistArtworkURL(inPage html: String, artistID: Int) -> String? {
+        guard let item = artistHeaderItem(inPage: html, artistID: artistID) else { return nil }
+        typealias Object = [String: Any]
+        for field in ["artwork", "wideArtwork", "circleArtwork"] {
+            let dictionary = (item[field] as? Object)?["dictionary"] as? Object
+            // Log each field's real size so a landscape-first
+            // regression is visible in the console, not guessed.
+            print("[AppleArtwork] artist \(artistID) \(field): "
+                  + "\(dictionary?["width"] ?? "nil")x\(dictionary?["height"] ?? "nil")")
+            if let template = dictionary?["url"] as? String,
+               let url = filledTemplate(template,
+                                        nativeWidth: dictionary?["width"] as? Int,
+                                        nativeHeight: dictionary?["height"] as? Int) {
+                return url
+            }
         }
         return nil
     }

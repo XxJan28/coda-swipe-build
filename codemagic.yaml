@@ -76,6 +76,8 @@ workflows:
           cp patch/SettingsManager.swift coda/Sources/Coda/Core/Storage/SettingsManager.swift
           cp patch/SettingsView.swift coda/Sources/Coda/Features/Pages/SettingsView.swift
           cp patch/ListeningReportView.swift coda/Sources/Coda/Features/Pages/ListeningReportView.swift
+          cp patch/ArtistMotion.swift coda/Sources/Coda/Core/ArtistMotion.swift
+          cp patch/NowPlayingMotionCover.swift coda/Sources/Coda/Features/Player/NowPlayingMotionCover.swift
       - name: Build unsigned iOS IPA
         script: |
           set -e

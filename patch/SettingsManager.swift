@@ -238,6 +238,7 @@ final class SettingsManager: ObservableObject {
         #if os(iOS)
         static let motionCover = "settings.motionCover"
         static let appleArtwork = "settings.appleArtwork"
+        static let artistMotion = "settings.artistMotion"
         static let keepNowPlayingAwake = "settings.keepNowPlayingAwake"
         static let mixWithOtherApps = "settings.mixWithOtherApps"
         static let shakeToRotate = "settings.shakeToRotate"
@@ -468,6 +469,12 @@ final class SettingsManager: ObservableObject {
         didSet { RunLog.setting("Apple 图片", oldValue, appleArtworkEnabled); UserDefaults.standard.set(appleArtworkEnabled, forKey: Keys.appleArtwork) }
     }
 
+    /// Play Apple's motion header video on artist pages when the
+    /// artist has one; still photo otherwise. On by default.
+    @Published var artistMotionEnabled: Bool {
+        didSet { RunLog.setting("动态歌手头图", oldValue, artistMotionEnabled); UserDefaults.standard.set(artistMotionEnabled, forKey: Keys.artistMotion) }
+    }
+
     /// Match albums with Apple Music's motion artwork and fill the iPhone
     /// player's artwork page with it. Experimental, so off until chosen.
     @Published var motionCoverEnabled: Bool {
@@ -559,6 +566,7 @@ final class SettingsManager: ObservableObject {
         keepNowPlayingAwake = defaults.bool(forKey: Keys.keepNowPlayingAwake)
         mixWithOtherApps = defaults.bool(forKey: Keys.mixWithOtherApps)
         appleArtworkEnabled = defaults.object(forKey: Keys.appleArtwork) as? Bool ?? true
+        artistMotionEnabled = defaults.object(forKey: Keys.artistMotion) as? Bool ?? true
         motionCoverEnabled = defaults.bool(forKey: Keys.motionCover)
         shakeToRotate = defaults.bool(forKey: Keys.shakeToRotate)
         #endif

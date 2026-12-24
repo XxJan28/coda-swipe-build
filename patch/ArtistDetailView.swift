@@ -15,6 +15,10 @@ struct ArtistDetailView: View {
     /// and page background prefer it, everything else keeps the original.
     @State private var appleArtworkURL: String?
     @State private var appleArtworkArtistName: String?
+    /// Apple motion header video on disk, bound to its artist name
+    /// so a late download can never land on the next artist.
+    @State private var motionVideoURL: URL?
+    @State private var motionVideoArtistName: String?
     private var heroPicUrl: String? {
         appleArtworkArtistName == artist?.name ? (appleArtworkURL ?? artist?.picUrl) : artist?.picUrl
     }
@@ -117,6 +121,24 @@ struct ArtistDetailView: View {
             guard !Task.isCancelled else { return }
             appleArtworkURL = found?.absoluteString
             appleArtworkArtistName = artist.name
+        }
+        .task(id: "motion:\(artist?.name ?? "")") {
+            guard let artist, usesPhoneHeader,
+                  AppleArtworkResolver.isMotionEnabled else { return }
+            // Cached file shows at once; a fresh lookup downloads in
+            // the background and swaps in when ready. Cancellation
+            // (artist changed) drops the result, never the download.
+            if let cached = ArtistMotionStore.shared.cached(name: artist.name) {
+                motionVideoURL = cached
+                motionVideoArtistName = artist.name
+                return
+            }
+            if motionVideoArtistName != artist.name { motionVideoURL = nil }
+            let found = await ArtistMotionStore.shared.video(
+                name: artist.name, aliases: artist.alias)
+            guard !Task.isCancelled, let found else { return }
+            motionVideoURL = found
+            motionVideoArtistName = artist.name
         }
         .safeAreaInset(edge: .top) {
             PanelRefreshFailure(message: artist == nil ? nil : errorMessage) { Task { await load() } }
@@ -254,7 +276,9 @@ struct ArtistDetailView: View {
     /// aspect ratio, and it dissolves into the page color with the
     /// name and action row centered over that fade.
     private func immersiveHeader(_ artist: ArtistSummary) -> some View {
-        ArtistImmersiveHero(artist: artist, picUrlOverride: heroPicUrl) {
+        ArtistImmersiveHero(artist: artist, picUrlOverride: heroPicUrl,
+                            motionVideoURL: motionVideoArtistName == artist.name
+                                ? motionVideoURL : nil) {
             immersiveActions(artist)
         }
         .padding(.bottom, -Theme.Spacing.small)
@@ -749,6 +773,7 @@ struct ArtistSectionView: View {
 private struct ArtistImmersiveHero<Actions: View>: View {
     let artist: ArtistSummary
     var picUrlOverride: String? = nil
+    var motionVideoURL: URL? = nil
     private var picUrl: String? { picUrlOverride ?? artist.picUrl }
     @ViewBuilder var actions: () -> Actions
 
@@ -775,6 +800,9 @@ private struct ArtistImmersiveHero<Actions: View>: View {
     @State private var isPulling = false
     @State private var frozenPicUrl: String?
     @State private var frozenPageColor: Color?
+    @State private var frozenMotionVideoURL: URL?
+    @State private var lowPowerMode = false
+    @Environment(\.scenePhase) private var scenePhase
     @State private var pendingLayoutURL: URL?
     @State private var pendingLayout: ArtistHeroPhotoLayout?
 
@@ -783,6 +811,13 @@ private struct ArtistImmersiveHero<Actions: View>: View {
     }
     private var effectivePageColor: Color {
         isPulling ? (frozenPageColor ?? pageColor) : pageColor
+    }
+    /// Frozen mid-pull like the photo: a video landing under the
+    /// finger would swap the hero at maximum pull. Reduce Motion
+    /// and Low Power Mode keep the still photo instead.
+    private var effectiveMotionVideoURL: URL? {
+        guard !reduceMotion, !lowPowerMode else { return nil }
+        return isPulling ? frozenMotionVideoURL : motionVideoURL
     }
     private var currentLayout: ArtistHeroPhotoLayout? {
         heroLayoutURL == effectivePicUrl?.resizedImageURL(2048) ? heroLayout : nil
@@ -828,6 +863,8 @@ private struct ArtistImmersiveHero<Actions: View>: View {
                 // so the photo keeps covering the screen top while its
                 // bottom edge stays exactly at the hero's bottom.
                 ArtistHeroPhoto(picUrl: effectivePicUrl,
+                                motionVideoURL: effectiveMotionVideoURL,
+                                videoPlaying: scenePhase == .active,
                                 metrics: metrics,
                                 pageColor: effectivePageColor,
                                 reduceTransparency: reduceTransparency)
@@ -862,11 +899,13 @@ private struct ArtistImmersiveHero<Actions: View>: View {
                 if pulling {
                     frozenPicUrl = picUrl
                     frozenPageColor = pageColor
+                    frozenMotionVideoURL = motionVideoURL
                     isPulling = true
                 } else {
                     isPulling = false
                     frozenPicUrl = nil
                     frozenPageColor = nil
+                    frozenMotionVideoURL = nil
                     if let pendingLayoutURL, pendingLayoutURL == picUrl?.resizedImageURL(2048) {
                         heroLayoutURL = pendingLayoutURL
                         heroLayout = pendingLayout
@@ -931,6 +970,11 @@ private struct ArtistImmersiveHero<Actions: View>: View {
                 pendingLayoutURL = nil
                 pendingLayout = nil
             }
+        }
+        .onAppear { lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled }
+        .onReceive(NotificationCenter.default.publisher(
+            for: .NSProcessInfoPowerStateDidChange)) { _ in
+            lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("artistImmersiveHero")
@@ -1150,12 +1194,16 @@ struct ArtistHeroMetrics: Equatable {
 /// Gaussian over the full-size photo.
 private struct ArtistHeroPhoto: View, Equatable {
     let picUrl: String?
+    var motionVideoURL: URL? = nil
+    var videoPlaying: Bool = true
     let metrics: ArtistHeroMetrics
     let pageColor: Color
     let reduceTransparency: Bool
 
     static func == (lhs: ArtistHeroPhoto, rhs: ArtistHeroPhoto) -> Bool {
         lhs.picUrl == rhs.picUrl
+            && lhs.motionVideoURL == rhs.motionVideoURL
+            && lhs.videoPlaying == rhs.videoPlaying
             && lhs.metrics == rhs.metrics
             && lhs.pageColor == rhs.pageColor
             && lhs.reduceTransparency == rhs.reduceTransparency
@@ -1272,6 +1320,20 @@ private struct ArtistHeroPhoto: View, Equatable {
                 .mask { sideFeatherMask }
                 .mask { edgeFeatherMask }
                 .offset(x: metrics.photoOffsetX, y: metrics.photoOffsetY)
+            #if os(iOS)
+            // Motion header over the still photo at the same
+            // geometry (square video cropped by the same metrics),
+            // fading in only once it can actually display; the
+            // still underneath means no black flash, ever.
+            if let motionVideoURL {
+                ArtistHeroVideoLayer(url: motionVideoURL, playing: videoPlaying)
+                    .frame(width: metrics.photoWidth, height: metrics.photoHeight)
+                    .clipped()
+                    .mask { sideFeatherMask }
+                    .mask { edgeFeatherMask }
+                    .offset(x: metrics.photoOffsetX, y: metrics.photoOffsetY)
+            }
+            #endif
             if !reduceTransparency {
                 // Progressive blur, kept narrow and cheap: the small
                 // rendition at the same geometry, masked into only
@@ -1358,6 +1420,28 @@ private struct ArtistHeroPhoto: View, Equatable {
         }
     }
 }
+
+
+#if os(iOS)
+/// Silent looping motion header, invisible until its first frame
+/// can display, then a short crossfade over the still photo.
+private struct ArtistHeroVideoLayer: View {
+    let url: URL
+    let playing: Bool
+    @State private var readyURL: URL?
+
+    var body: some View {
+        LoopingVideo(url: url, playing: playing) {
+            if readyURL != url {
+                withAnimation(.easeInOut(duration: 0.45)) { readyURL = url }
+            }
+        }
+        .opacity(readyURL == url ? 1 : 0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+#endif
 
 /// Foreground hero photo that fills its frame by construction: the
 /// frame is put directly on the `Image` with `scaledToFill`, so a
