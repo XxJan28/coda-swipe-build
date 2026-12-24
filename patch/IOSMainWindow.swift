@@ -842,7 +842,7 @@ public struct IOSMainWindow: View {
 
     @State private var showLogin = false
     @State private var homePath: [Destination] = []
-    @State private var radioPath: [Destination] = []
+    @State private var explorePath: [Destination] = []
     @State private var searchPath: [Destination] = []
     @State private var libraryPath: [Destination] = []
     @State private var iPadPath: [Destination] = []
@@ -871,7 +871,7 @@ public struct IOSMainWindow: View {
             .environmentObject(player)
             .environmentObject(account)
         .onChange(of: account.sessionRevision) { _ in
-            homePath = []; radioPath = []; searchPath = []; libraryPath = []; iPadPath = []
+            homePath = []; explorePath = []; searchPath = []; libraryPath = []; iPadPath = []
         }
             .environmentObject(settings)
             .environmentObject(toasts)
@@ -1112,21 +1112,21 @@ public struct IOSMainWindow: View {
             Tab("主页", systemImage: "house.fill", value: .home) {
                 tabStack(.home) { HomeView() }
             }
-            // 广播 = 私人漫游 FM.
-            Tab("广播", systemImage: "antenna.radiowaves.left.and.right", value: .radio) {
-                tabStack(.radio) { FMView() }
+            // 探索 content unchanged: SearchView with the 精选 shelves.
+            Tab("探索", systemImage: "safari.fill", value: .explore) {
+                tabStack(.explore) { SearchView(query: "").id(account.sessionRevision) }
             }
             Tab(value: .library) {
                 tabStack(.library) { LibraryView(showLogin: $showLogin) }
             } label: {
                 Label {
-                    Text("资料库")
+                    Text("音乐库")
                 } icon: {
                     Image(uiImage: LibraryStackIcon.tabBarImage)
                 }
             }
             // Regular tab (not role: .search) so search stays inside the
-            // same capsule as home/radio/library with its label visible;
+            // same capsule as home/explore/library with its label visible;
             // the search role would split it into a separate circle.
             Tab("搜索", systemImage: "magnifyingglass", value: .search) {
                 tabStack(.search) { SearchView(query: "").id(account.sessionRevision) }
@@ -1150,7 +1150,7 @@ public struct IOSMainWindow: View {
                 let width = proxy.size.width + proxy.safeAreaInsets.leading + proxy.safeAreaInsets.trailing
                 ZStack {
                     page(.home, width: width) { tabStack(.home) { HomeView() } }
-                    page(.radio, width: width) { tabStack(.radio) { FMView() } }
+                    page(.explore, width: width) { tabStack(.explore) { SearchView(query: "").id(account.sessionRevision) } }
                     page(.search, width: width) { tabStack(.search) { SearchView(query: "").id(account.sessionRevision) } }
                     page(.library, width: width) { tabStack(.library) { LibraryView(showLogin: $showLogin) } }
                 }
@@ -1315,7 +1315,7 @@ public struct IOSMainWindow: View {
     private func popToRoot(_ tab: IOSTab) {
         switch tab {
         case .home: homePath = []
-        case .radio: radioPath = []
+        case .explore: explorePath = []
         case .search: searchPath = []
         case .library: libraryPath = []
         }
@@ -1372,7 +1372,7 @@ public struct IOSMainWindow: View {
     private func binding(for tab: IOSTab) -> Binding<[Destination]> {
         switch tab {
         case .home: return $homePath
-        case .radio: return $radioPath
+        case .explore: return $explorePath
         case .search: return $searchPath
         case .library: return $libraryPath
         }

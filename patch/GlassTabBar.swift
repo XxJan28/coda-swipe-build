@@ -2,15 +2,15 @@ import QuartzCore
 import SwiftUI
 
 enum IOSTab: Hashable {
-    case home, radio, library, search
+    case home, explore, library, search
 }
 
 extension IOSTab {
     /// Bottom navigation order shared by iPhone and compact windows.
     static let barItems: [GlassTabBar.Item] = [
         .init(tab: .home, title: "主页", icon: "house.fill"),
-        .init(tab: .radio, title: "广播", icon: "antenna.radiowaves.left.and.right"),
-        .init(tab: .library, title: "资料库", icon: NavigationSymbol.library),
+        .init(tab: .explore, title: "探索", icon: "safari.fill"),
+        .init(tab: .library, title: "音乐库", icon: NavigationSymbol.library),
         .init(tab: .search, title: "搜索", icon: "magnifyingglass"),
     ]
 }
@@ -711,7 +711,7 @@ enum LandscapeShortcut: Hashable {
     var icon: String {
         switch self {
         case .tab(.home): return "house.fill"
-        case .tab(.radio): return "antenna.radiowaves.left.and.right"
+        case .tab(.explore): return "safari.fill"
         case .tab(.search): return "magnifyingglass"
         case .tab(.library): return NavigationSymbol.library
         case .library(.cloud): return "icloud"
@@ -724,9 +724,9 @@ enum LandscapeShortcut: Hashable {
     var title: String {
         switch self {
         case .tab(.home): return String(localized: "主页")
-        case .tab(.radio): return String(localized: "广播")
+        case .tab(.explore): return String(localized: "探索")
         case .tab(.search): return String(localized: "搜索")
-        case .tab(.library): return String(localized: "资料库")
+        case .tab(.library): return String(localized: "音乐库")
         case .library(.cloud): return String(localized: "云盘")
         case .library(.recents): return String(localized: "最近")
         case .library(.downloaded): return String(localized: "下载")
