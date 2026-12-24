@@ -35,10 +35,36 @@ import Testing
         #expect(m.photoWidth == 390)
         #expect(m.photoOffsetX == 0)
     }
-    @Test func lowResCapsUpscale() {
+    @Test func lowResStillFillsWidthNoSeam() {
+        // Soft full-bleed beats a sharp narrow strip (EXO-KASE seam).
         let m = ArtistHeroMetrics.make(width: 390,
             layout: layout(r: 1, px: CGSize(width: 160, height: 160)))
-        #expect(m.photoWidth <= 240)
-        #expect(m.featherSides)
+        #expect(m.photoWidth >= 390)
+        #expect(!m.featherSides)
+        #expect(m.photoOffsetX <= 0)
+        #expect(m.photoOffsetX + m.photoWidth >= 390)
+    }
+    @Test func fillCasesAlwaysCoverBothEdges() {
+        // Face far right must not expose the right edge, and vice versa.
+        for faceX in [0.0, 0.45, 0.9] {
+            let face = ArtistHeroFaceRect(x: faceX, y: 0.05, width: 0.1, height: 0.2)
+            let m = ArtistHeroMetrics.make(width: 390, layout: layout(r: 1, faces: [face]))
+            #expect(m.photoOffsetX <= 0)
+            #expect(m.photoOffsetX + m.photoWidth >= 390)
+        }
+    }
+    @Test func pullStretchRubberBand() {
+        let h: CGFloat = 564
+        #expect(ArtistHeroMetrics.pullStretch(pull: 0, heroHeight: h) == 0)
+        // ~1:1 for small pulls, asymptote at +15% (scale cap 1.15).
+        #expect(abs(ArtistHeroMetrics.pullStretch(pull: 10, heroHeight: h) - 10) < 0.5)
+        #expect(ArtistHeroMetrics.pullStretch(pull: 10000, heroHeight: h) <= h * 0.15)
+        // Monotonic, no jump at maximum pull.
+        var prev: CGFloat = 0
+        for pull in stride(from: 0, through: 600, by: 20) {
+            let v = ArtistHeroMetrics.pullStretch(pull: CGFloat(pull), heroHeight: h)
+            #expect(v >= prev && v - prev <= 20)
+            prev = v
+        }
     }
 }

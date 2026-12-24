@@ -767,9 +767,25 @@ private struct ArtistImmersiveHero<Actions: View>: View {
     /// scroll frame: the hero height is derived from the photo aspect
     /// at this width, so it must be known before layout.
     @State private var measuredWidth: CGFloat = 0
+    /// While the user is pulling, the displayed photo, its layout and
+    /// the page color are frozen: an Apple-artwork swap, a late face
+    /// result or a late color extraction landing mid-pull used to
+    /// resize/recolor the hero under the finger — the visible jump
+    /// at maximum pull. Pending values apply on release.
+    @State private var isPulling = false
+    @State private var frozenPicUrl: String?
+    @State private var frozenPageColor: Color?
+    @State private var pendingLayoutURL: URL?
+    @State private var pendingLayout: ArtistHeroPhotoLayout?
 
+    private var effectivePicUrl: String? {
+        isPulling ? (frozenPicUrl ?? picUrl) : picUrl
+    }
+    private var effectivePageColor: Color {
+        isPulling ? (frozenPageColor ?? pageColor) : pageColor
+    }
     private var currentLayout: ArtistHeroPhotoLayout? {
-        heroLayoutURL == picUrl?.resizedImageURL(1536) ? heroLayout : nil
+        heroLayoutURL == effectivePicUrl?.resizedImageURL(1536) ? heroLayout : nil
     }
 
     var body: some View {
@@ -792,22 +808,28 @@ private struct ArtistImmersiveHero<Actions: View>: View {
             // hero's bottom, where the layer is already solid page
             // color over the same-colored page background.
             let pullRaw = max(0, geometry.frame(in: .global).minY)
-            // Max stretch 1.15x with tanh damping: smooth asymptote,
-            // no hard stop or jump at maximum pull, fast or slow.
-            let pullScale = 1 + 0.15 * CGFloat(tanh(Double(pullRaw / (metrics.heroHeight * 0.45))))
-            let local = ArtistHeroMetrics.make(width: geometry.size.width,
-                                               viewportHeight: viewportHeight,
-                                               layout: currentLayout)
-            ZStack(alignment: .bottom) {
+            // One damped stretch value drives everything (apple-design
+            // rubber-banding): derivative 1 at rest so the photo
+            // tracks the finger 1:1, tanh asymptote at +15% height
+            // (scale cap 1.15), continuous at maximum pull — no hard
+            // stop, no jump, fast or slow. The layer offsets by the
+            // RAW pull so its top never leaves the screen top; the
+            // name/actions offset by (stretch - pullRaw) so they stay
+            // glued to the stretched photo's fade instead of drifting
+            // away from it as damping bites.
+            let stretch = ArtistHeroMetrics.pullStretch(
+                pull: pullRaw, heroHeight: metrics.heroHeight)
+            let pullScale = 1 + stretch / metrics.heroHeight
+            ZStack(alignment: .bottomLeading) {
                 // Equatable with pull-free inputs: scroll frames skip
                 // re-rendering the photo layers entirely; the stretch
                 // below is a pure render transform on the finished
                 // layer, anchored at the top and offset up by the pull
                 // so the photo keeps covering the screen top while its
                 // bottom edge stays exactly at the hero's bottom.
-                ArtistHeroPhoto(picUrl: picUrl,
-                                metrics: local,
-                                pageColor: pageColor,
+                ArtistHeroPhoto(picUrl: effectivePicUrl,
+                                metrics: metrics,
+                                pageColor: effectivePageColor,
                                 reduceTransparency: reduceTransparency)
                     .equatable()
                     .scaleEffect(pullScale, anchor: .top)
@@ -828,14 +850,38 @@ private struct ArtistImmersiveHero<Actions: View>: View {
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, Theme.Spacing.phonePage)
                 .padding(.bottom, 20)
-                // No parallax offset: the name/actions are rendered
-                // exactly once and move with the scroll content.
-                // (A separate offset made them ghost/double against
-                // the stretching photo during overscroll.)
+                // Rendered exactly once (no ghost copy); the offset
+                // only cancels the rubber-band shortfall so the
+                // name/actions ride the photo's bottom fade.
+                .offset(y: stretch - pullRaw)
             }
             .frame(width: geometry.size.width,
-                   height: local.heroHeight,
-                   alignment: .bottom)
+                   height: metrics.heroHeight,
+                   alignment: .bottomLeading)
+            .onChange(of: pullRaw > 0.5) { pulling in
+                if pulling {
+                    frozenPicUrl = picUrl
+                    frozenPageColor = pageColor
+                    isPulling = true
+                } else {
+                    isPulling = false
+                    frozenPicUrl = nil
+                    frozenPageColor = nil
+                    if let pendingLayoutURL, pendingLayoutURL == picUrl?.resizedImageURL(1536) {
+                        heroLayoutURL = pendingLayoutURL
+                        heroLayout = pendingLayout
+                    }
+                    pendingLayoutURL = nil
+                    pendingLayout = nil
+                }
+            }
+            .onChange(of: geometry.size.width) { newWidth in
+                // Width only (rotation/resize); never fires per
+                // scroll frame, so metrics stay pull-stable.
+                if abs(newWidth - measuredWidth) > 0.5 {
+                    measuredWidth = newWidth
+                }
+            }
         }
         .frame(height: metrics.heroHeight)
         .frame(maxWidth: .infinity)
@@ -853,25 +899,38 @@ private struct ArtistImmersiveHero<Actions: View>: View {
                 return
             }
             if heroLayoutURL != url {
-                heroLayoutURL = url
-                // Seed the aspect from the decoded cache so the photo
-                // takes its real geometry immediately; the face check
-                // then anchors a close-up's face if detected.
+                let seeded: ArtistHeroPhotoLayout?
                 if let cached = ImageCache.shared.cachedImage(for: url),
                    cached.size.width > 0 {
-                    heroLayout = ArtistHeroPhotoLayout(
+                    seeded = ArtistHeroPhotoLayout(
                         aspectRatio: ArtistHeroPhotoLayout.displayedAspectRatio(of: cached),
                         pixelSize: ArtistHeroPhotoLayout.displayedPixelSize(of: cached))
                 } else {
-                    heroLayout = nil
+                    seeded = nil
+                }
+                if isPulling {
+                    // Don't resize under the finger; apply on release.
+                    pendingLayoutURL = url
+                    pendingLayout = seeded
+                } else {
+                    heroLayoutURL = url
+                    heroLayout = seeded
                 }
             }
             guard let layout = await ArtistHeroFaceProvider.shared.layout(for: url),
-                  !Task.isCancelled, heroLayoutURL == url else { return }
+                  !Task.isCancelled else { return }
             // No animation: a crossfade here ghosted the name/buttons
             // when the face result landed mid-pull.
             _ = reduceMotion
-            heroLayout = layout
+            if isPulling {
+                pendingLayoutURL = url
+                pendingLayout = layout
+            } else if heroLayoutURL == url || pendingLayoutURL == url {
+                heroLayoutURL = url
+                heroLayout = layout
+                pendingLayoutURL = nil
+                pendingLayout = nil
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("artistImmersiveHero")
@@ -961,8 +1020,12 @@ struct ArtistHeroMetrics: Equatable {
 
     static func make(width: CGFloat, viewportHeight: CGFloat = 0,
                      layout: ArtistHeroPhotoLayout?) -> ArtistHeroMetrics {
-        _ = viewportHeight
-        let area = width * 1.2
+        // Fixed photo zone, width x 1.2 — capped against the
+        // viewport so name/buttons/list land where Apple Music puts
+        // them (~62% of screen height) on tall phones.
+        let area = viewportHeight > 0
+            ? min(width * 1.2, max(width * 1.05, viewportHeight * 0.54))
+            : width * 1.2
         let actionZone: CGFloat = 96
         let r = CGFloat(layout?.widthOverHeight ?? 1)  // width / height
         let union = layout?.faceUnion
@@ -992,11 +1055,14 @@ struct ArtistHeroMetrics: Equatable {
             photoHeight = photoWidth / r
         }
 
-        // Low resolution: never upscale past 1.5x; shrink centered
-        // over the blurred backdrop instead.
+        // Low resolution: prefer a soft full-bleed photo over a
+        // sharp narrow strip with exposed seams (the EXO-KASE right
+        // edge). Cap the upscale at 1.5x only down to screen width;
+        // never shrink below it. Only a wide group fit (already
+        // exactly screen width) is unaffected.
         if let px = layout?.pixelSize, px.width > 0,
            photoWidth / px.width > 1.5 {
-            let capped = px.width * 1.5
+            let capped = max(px.width * 1.5, min(width, photoWidth))
             photoHeight *= capped / photoWidth
             photoWidth = capped
         }
@@ -1053,6 +1119,16 @@ struct ArtistHeroMetrics: Equatable {
             featherSides: photoWidth < width - 1,
             featherEdges: photoHeight < area - 1)
     }
+
+    /// Rubber-band stretch for pull-to-stretch: 1:1 with the finger
+    /// at rest (derivative 1), tanh asymptote at +15% of hero height
+    /// so scale never exceeds 1.15 and the cap is approached
+    /// continuously — no hard stop or jump at maximum pull.
+    static func pullStretch(pull: CGFloat, heroHeight: CGFloat) -> CGFloat {
+        let cap = heroHeight * 0.15
+        guard pull > 0, cap > 0 else { return 0 }
+        return cap * CGFloat(tanh(Double(pull / cap)))
+    }
 }
 
 /// The hero's photo layers at resting size, split out as an
@@ -1079,7 +1155,7 @@ private struct ArtistHeroPhoto: View, Equatable {
     var body: some View {
         let url = picUrl?.resizedImageURL(1536)
         let smallURL = picUrl?.resizedImageURL(160)
-        ZStack(alignment: .top) {
+        ZStack(alignment: .topLeading) {
             pageColor
                 .frame(width: metrics.width, height: metrics.heroHeight)
             if !reduceTransparency {
@@ -1094,7 +1170,7 @@ private struct ArtistHeroPhoto: View, Equatable {
                 }
                 .frame(width: metrics.width,
                        height: metrics.photoAreaHeight + 48,
-                       alignment: .top)
+                       alignment: .topLeading)
                 .clipped()
                 .blur(radius: metrics.isShrunk ? 24 : 14)
                 .saturation(1.25)
@@ -1196,8 +1272,14 @@ private struct ArtistHeroPhoto: View, Equatable {
                     }
             }
         }
+        // topLeading, NOT top: `.top` centers horizontally, which
+        // shifted the wider-than-screen photo left by half its
+        // overflow on top of photoOffsetX — the right side then
+        // ended inside the screen as a vertical seam with a blur
+        // strip beside it (EXO-KASE). Offset math assumes the
+        // photo's left edge is measured from the container's left.
         .frame(width: metrics.width, height: metrics.photoAreaHeight,
-               alignment: .top)
+               alignment: .topLeading)
         .clipped()
         .mask { verticalFadeMask }
     }
@@ -1290,7 +1372,7 @@ private struct ArtistHeroFillImage: View {
                 Color.clear
             }
         }
-        .frame(width: width, height: height, alignment: .top)
+        .frame(width: width, height: height, alignment: .center)
         .clipped()
         .task(id: url) {
             guard let url else {
