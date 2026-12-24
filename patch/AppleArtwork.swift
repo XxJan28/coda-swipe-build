@@ -22,9 +22,11 @@ actor AppleArtworkResolver {
         var checkedAt: Date
     }
 
-    /// v2: field priority changed to artwork-first; old cached
-    /// wideArtwork URLs must not survive the change.
-    static let indexFileName = "apple-artwork-index-v2.json"
+    /// v3: artist photos are requested at native resolution (up to
+    /// 2400px); v2's 1200px URLs looked soft in the full-screen hero
+    /// (390pt wide, ~468pt tall, 3x Retina, 1.15x pull zoom needs
+    /// ~1600px after the square crop), so they must not survive.
+    static let indexFileName = "apple-artwork-index-v3.json"
     private static let positiveLifetime: TimeInterval = 30 * 86_400
     private static let negativeLifetime: TimeInterval = 7 * 86_400
     private static let failureLifetime: TimeInterval = 5 * 60
@@ -195,7 +197,9 @@ actor AppleArtworkResolver {
                 print("[AppleArtwork] artist \(artistID) \(field): "
                       + "\(dictionary?["width"] ?? "nil")x\(dictionary?["height"] ?? "nil")")
                 if let template = dictionary?["url"] as? String,
-                   let url = filledTemplate(template) {
+                   let url = filledTemplate(template,
+                                            nativeWidth: dictionary?["width"] as? Int,
+                                            nativeHeight: dictionary?["height"] as? Int) {
                     return url
                 }
             }
@@ -204,9 +208,18 @@ actor AppleArtworkResolver {
         return nil
     }
 
-    private static func filledTemplate(_ template: String) -> String? {
+    /// Request the photo at its native size, capped at 2400px: the
+    /// mzstatic CDN serves the original when asked for more than it
+    /// has (verified: 2000px and 1123px originals come back native,
+    /// a 3000px original serves a true 2400px), so this never
+    /// upscales, it just stops throwing resolution away.
+    static func filledTemplate(_ template: String, nativeWidth: Int? = nil,
+                               nativeHeight: Int? = nil) -> String? {
         guard template.hasPrefix("https://") else { return nil }
-        return template.replacingOccurrences(of: "{w}x{h}{c}.{f}", with: "1200x1200bb.jpg")
+        let native = max(nativeWidth ?? 0, nativeHeight ?? 0)
+        let size = native > 0 ? min(native, 2400) : 2400
+        return template.replacingOccurrences(of: "{w}x{h}{c}.{f}",
+                                             with: "\(size)x\(size)bb.jpg")
     }
 
     private static func fetchCover(title: String, artist: String, album: String,

@@ -80,6 +80,31 @@ struct ListeningReportView: View {
 
     private var periodLabel: String { period.label(offset: offset) }
 
+    private func select(_ candidate: ListeningReportPeriod) {
+        // Log the switch with the recomputed totals: when every event
+        // falls inside the current week, week/month/year/all totals
+        // are legitimately identical, and this line is how that is
+        // told apart from a switch that never landed.
+        let next = ListeningReport(events: log.events, tracks: log.tracks,
+                                   period: candidate, offset: 0)
+        print("[ListeningReport] period \(period.rawValue) -> \(candidate.rawValue): "
+              + "\(next.minutes) min, \(next.plays) plays, interval "
+              + "\(next.interval.map { "\($0.start)…\($0.end)" } ?? "all")")
+        withAnimation(AppAnimation.standard) {
+            period = candidate
+            offset = 0
+        }
+    }
+
+    /// "12月21日 – 12月27日" under the period label, so switching is
+    /// visible even when the totals happen to be the same.
+    private var periodRangeText: String? {
+        guard let interval = period.interval(offset: offset) else { return nil }
+        let format = Date.FormatStyle(calendar: .current).month().day()
+        let end = Calendar.current.date(byAdding: .day, value: -1, to: interval.end) ?? interval.end
+        return "\(interval.start.formatted(format)) – \(end.formatted(format))"
+    }
+
     // MARK: Header
 
     private func header(_ report: ListeningReport) -> some View {
@@ -114,11 +139,19 @@ struct ListeningReportView: View {
             if period != .all {
                 HStack(spacing: Theme.Spacing.small) {
                     stepButton("chevron.backward", label: "上一个", enabled: offset < oldestOffset) { offset += 1 }
-                    Text(periodLabel)
-                        .font(.headline)
-                        .monospacedDigit()
-                        .frame(minWidth: 120)
-                        .contentTransition(.numericText())
+                    VStack(spacing: 1) {
+                        Text(periodLabel)
+                            .font(.headline)
+                            .monospacedDigit()
+                            .contentTransition(.numericText())
+                        if let periodRangeText {
+                            Text(periodRangeText)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                    }
+                    .frame(minWidth: 120)
                     stepButton("chevron.forward", label: "下一个", enabled: offset > 0) { offset -= 1 }
                     Spacer(minLength: 0)
                     if offset > 0 {
@@ -141,10 +174,7 @@ struct ListeningReportView: View {
         HStack(spacing: 2) {
             ForEach(ListeningReportPeriod.allCases) { candidate in
                 Button {
-                    withAnimation(AppAnimation.standard) {
-                        period = candidate
-                        offset = 0
-                    }
+                    select(candidate)
                 } label: {
                     Text(candidate.title)
                         .font(.subheadline.weight(period == candidate ? .semibold : .regular))

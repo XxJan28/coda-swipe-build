@@ -30,12 +30,17 @@ struct AppleArtworkTests {
         let page = """
         <html><script id="serialized-server-data">[{"data":{"sections":[{"items":[
         {"title":"方大同","contentDescriptor":{"kind":"artist","identifiers":{"storeAdamID":"201549024"}},
-         "artwork":{"dictionary":{"url":"https://is1-ssl.mzstatic.com/image/thumb/a/{w}x{h}{c}.{f}"}}}
+         "artwork":{"dictionary":{"width":1123,"height":1123,"url":"https://is1-ssl.mzstatic.com/image/thumb/a/{w}x{h}{c}.{f}"}}}
         ]}]}}]</script></html>
         """
         #expect(AppleArtworkResolver.artistArtworkURL(inPage: page, artistID: 201549024)
-            == "https://is1-ssl.mzstatic.com/image/thumb/a/1200x1200bb.jpg")
+            == "https://is1-ssl.mzstatic.com/image/thumb/a/1123x1123bb.jpg")
         #expect(AppleArtworkResolver.artistArtworkURL(inPage: page, artistID: 1) == nil)
+        // Native size capped at 2400, never upscaled past the original.
+        #expect(AppleArtworkResolver.filledTemplate(
+            "https://is1-ssl.mzstatic.com/image/thumb/a/{w}x{h}{c}.{f}",
+            nativeWidth: 3000, nativeHeight: 3000)
+            == "https://is1-ssl.mzstatic.com/image/thumb/a/2400x2400bb.jpg")
     }
 
     @Test func artistArtworkPrefersSquareArtworkOverWide() {
@@ -50,8 +55,8 @@ struct AppleArtworkTests {
         ]}]}}]</script></html>
         """
         #expect(AppleArtworkResolver.artistArtworkURL(inPage: page, artistID: 42)
-            == "https://is1-ssl.mzstatic.com/image/thumb/square/1200x1200bb.jpg")
-        // v2 cache: URLs cached under the old priority are dropped.
-        #expect(AppleArtworkResolver.indexFileName == "apple-artwork-index-v2.json")
+            == "https://is1-ssl.mzstatic.com/image/thumb/square/2000x2000bb.jpg")
+        // v3 cache: v2's 1200px URLs are dropped for native size.
+        #expect(AppleArtworkResolver.indexFileName == "apple-artwork-index-v3.json")
     }
 }

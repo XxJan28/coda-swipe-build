@@ -785,7 +785,7 @@ private struct ArtistImmersiveHero<Actions: View>: View {
         isPulling ? (frozenPageColor ?? pageColor) : pageColor
     }
     private var currentLayout: ArtistHeroPhotoLayout? {
-        heroLayoutURL == effectivePicUrl?.resizedImageURL(1536) ? heroLayout : nil
+        heroLayoutURL == effectivePicUrl?.resizedImageURL(2048) ? heroLayout : nil
     }
 
     var body: some View {
@@ -867,7 +867,7 @@ private struct ArtistImmersiveHero<Actions: View>: View {
                     isPulling = false
                     frozenPicUrl = nil
                     frozenPageColor = nil
-                    if let pendingLayoutURL, pendingLayoutURL == picUrl?.resizedImageURL(1536) {
+                    if let pendingLayoutURL, pendingLayoutURL == picUrl?.resizedImageURL(2048) {
                         heroLayoutURL = pendingLayoutURL
                         heroLayout = pendingLayout
                     }
@@ -893,7 +893,7 @@ private struct ArtistImmersiveHero<Actions: View>: View {
             }
         }
         .task(id: picUrl ?? "") {
-            guard let url = picUrl?.resizedImageURL(1536) else {
+            guard let url = picUrl?.resizedImageURL(2048) else {
                 heroLayoutURL = nil
                 heroLayout = nil
                 return
@@ -1162,7 +1162,7 @@ private struct ArtistHeroPhoto: View, Equatable {
     }
 
     var body: some View {
-        let url = picUrl?.resizedImageURL(1536)
+        let url = picUrl?.resizedImageURL(2048)
         let smallURL = picUrl?.resizedImageURL(160)
         ZStack(alignment: .topLeading) {
             pageColor
