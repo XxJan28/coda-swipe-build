@@ -1109,7 +1109,7 @@ public struct IOSMainWindow: View {
     @available(iOS 26.0, *)
     private var iOS26TabView: some View {
         TabView(selection: $nativeTab) {
-            Tab("主页", systemImage: "house", value: .home) {
+            Tab("主页", systemImage: "house.fill", value: .home) {
                 tabStack(.home) { HomeView() }
             }
             // 广播 = 私人漫游 FM.
@@ -1125,12 +1125,11 @@ public struct IOSMainWindow: View {
                     Image(uiImage: LibraryStackIcon.tabBarImage)
                 }
             }
-            // Search role: system separates it into its own circle when the
-            // bar minimizes on scroll; the page keeps its in-page field.
-            Tab(value: .search, role: .search) {
+            // Regular tab (not role: .search) so search stays inside the
+            // same capsule as home/radio/library with its label visible;
+            // the search role would split it into a separate circle.
+            Tab("搜索", systemImage: "magnifyingglass", value: .search) {
                 tabStack(.search) { SearchView(query: "").id(account.sessionRevision) }
-            } label: {
-                Label("搜索", systemImage: "magnifyingglass")
             }
         }
         // A tap on the bar goes through `tabSelection`, so it still pushes the pages;
