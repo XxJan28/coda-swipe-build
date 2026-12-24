@@ -494,6 +494,9 @@ struct CachedAsyncImage<Placeholder: View>: View {
         // A reused row keeps its State. Resolve an already decoded cover
         // synchronously when the URL changes, before the new task runs.
         let image = imageState.image(for: url) ?? url.flatMap({ ImageCache.shared.cachedImage(for: $0) })
+        // Group gives .task a single view to attach to; a bare if/else
+        // followed by .task leaves the modifier as its own statement.
+        Group {
         if fillsFrame {
             // Container owns the size; the image fills it centered
             // (scaledToFill on the Image itself, not on this view)
@@ -524,6 +527,7 @@ struct CachedAsyncImage<Placeholder: View>: View {
                         .transition(animated ? .opacity.animation(.easeIn(duration: 0.22)) : .identity)
                 }
             }
+        }
         }
         .task(id: url) {
             guard let url else {
