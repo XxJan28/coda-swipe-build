@@ -1,0 +1,101 @@
+name: iOS 27 UI screenshots
+
+# Final iOS 27 tab-bar scheme only. Lives on the final-ios27-tabview
+# branch (derived from baseline-24c42d6-search-tab); main is untouched.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - final-ios27-tabview
+
+permissions:
+  contents: read
+
+jobs:
+  screenshots:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode 27
+        run: |
+          set -e
+          ls -d /Applications/Xcode*.app
+          if [ -d /Applications/Xcode_27.app ]; then
+            echo "DEVELOPER_DIR=/Applications/Xcode_27.app/Contents/Developer" >> "$GITHUB_ENV"
+          fi
+          xcodebuild -version
+          xcodebuild -version | grep -E '^Xcode 27\.' || { echo 'Xcode 27 required'; exit 1; }
+
+      - name: Assemble app (upstream 1e8deb6 + patch)
+        run: |
+          set -e
+          git clone https://github.com/Wow-CaiCai/Coda.git coda
+          git -C coda checkout 1e8deb6
+          python3 scripts/adapt_upstream.py
+          grep -E '^\s+cp patch/' codemagic.yaml | sed 's/^ *//' | while read -r line; do
+            echo "$line"
+            eval "$line"
+          done
+          cp uitests/FinalIOS27Screenshots.swift coda/ios/CodaIOSUITests/CodaIOSUITests.swift
+
+      - name: Pick iOS 27 simulator and start recording
+        run: |
+          set -e
+          mkdir -p screenshots
+          xcrun simctl list devices available
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          candidates = []
+          for runtime, devices in data["devices"].items():
+              if "iOS-27" not in runtime and "iOS 27" not in runtime:
+                  continue
+              for d in devices:
+                  if d.get("isAvailable") and d["name"].startswith("iPhone"):
+                      candidates.append((0 if "27-0" in runtime or "27.0" in runtime else 1, d["udid"], runtime, d["name"]))
+          candidates.sort()
+          print(candidates[0][1] if candidates else "")
+          ')
+          if [ -z "$UDID" ]; then echo 'No iOS 27 iPhone simulator found'; exit 1; fi
+          echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          nohup xcrun simctl io "$UDID" recordVideo --codec=h264 recording.mp4 > record.log 2>&1 &
+          echo $! > record.pid
+
+      - name: Run UI test (expanded / collapsed / searching)
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -workspace coda/ios/CodaIOS.xcworkspace \
+            -scheme CodaIOS \
+            -destination "id=$SIM_UDID" \
+            -only-testing:CodaIOSUITests/FinalIOS27Screenshots \
+            -resultBundlePath screenshots.xcresult \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            IPHONEOS_DEPLOYMENT_TARGET=27.0 \
+            MARKETING_VERSION="0.1.7" CURRENT_PROJECT_VERSION="999" \
+            INFOPLIST_KEY_CFBundleDisplayName="Ruby" \
+            2>&1 | tee xcodebuild.log
+
+      - name: Stop recording and export attachments
+        if: always()
+        run: |
+          if [ -f record.pid ]; then kill -INT "$(cat record.pid)" || true; sleep 3; fi
+          xcrun xcresulttool export attachments \
+            --path screenshots.xcresult --output-path screenshots || true
+          ls -la screenshots recording.mp4 screenshots.xcresult || true
+
+      - name: Upload screenshots, recording and xcresult
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios27-ui-screenshots
+          path: |
+            screenshots/
+            recording.mp4
+            screenshots.xcresult
+            xcodebuild.log
+          if-no-files-found: warn
