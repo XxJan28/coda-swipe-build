@@ -84,21 +84,23 @@ final class SearchViewModel: ObservableObject {
     /// Forgets every result of the current query.
     func reset() {
         generation = UUID()
-        isLoading = false
-        errorMessage = nil
-        isLoadingMoreSongs = false
-        hasMoreSongs = false
-        songPageError = nil
+        // Only write @Published values that actually change; writing the
+        // same value still broadcasts to every observer on each keystroke.
+        if isLoading { isLoading = false }
+        if errorMessage != nil { errorMessage = nil }
+        if isLoadingMoreSongs { isLoadingMoreSongs = false }
+        if hasMoreSongs { hasMoreSongs = false }
+        if songPageError != nil { songPageError = nil }
         songOffset = 0
         cardPages = [:]
-        loadingCards = []
-        cardErrors = [:]
+        if !loadingCards.isEmpty { loadingCards = [] }
+        if !cardErrors.isEmpty { cardErrors = [:] }
         loadedTabs.removeAll()
         snapshots = [:]
-        songs = []
-        artists = []
-        albums = []
-        playlists = []
+        if !songs.isEmpty { songs = [] }
+        if !artists.isEmpty { artists = [] }
+        if !albums.isEmpty { albums = [] }
+        if !playlists.isEmpty { playlists = [] }
     }
 
     func load(tab: Tab) async {
@@ -308,6 +310,7 @@ final class SearchSession: ObservableObject {
     }
 
     func setQuery(_ newQuery: String) {
+        guard newQuery != query else { return }
         query = newQuery
         for model in [single, merged] + platforms.values { model.setQuery(newQuery) }
     }
@@ -329,7 +332,6 @@ struct SearchView: View {
     private var phoneLayout = PhonePageLayout()
     @StateObject private var session: SearchSession
     @ObservedObject private var mode = AggregateMode.shared
-    @EnvironmentObject private var account: AccountStore
     @State private var searchText: String = ""
     @State private var searchKeywords: [String] = []
     @FocusState private var searchFocused: Bool
