@@ -48,7 +48,8 @@ jobs:
             cp patch/PanelRefresh.swift coda/Sources/Coda/Features/Shared/PanelRefresh.swift
             cp patch/NowPlayingPresentation.swift coda/Sources/Coda/Features/Player/NowPlayingPresentation.swift
             cp patch/SearchView.swift coda/Sources/Coda/Features/Pages/SearchView.swift
-            cp patch/ScenePreservingScrollView.swift coda/Sources/Coda/Features/Shared/ScenePreservingScrollView.swift
+            cp patch/AggregateExplore.swift coda/Sources/Coda/Features/Explore/AggregateExplore.swift
+            cp patch/ExploreShelves.swift coda/Sources/Coda/Features/Explore/ExploreShelves.swift
             cp patch/EncryptedAudio.swift coda/Sources/Coda/Core/Decryption/EncryptedAudio.swift
             cp patch/JSONValue.swift coda/Sources/Coda/Core/Models/JSONValue.swift
             cp patch/LXScriptRuntime.swift coda/Sources/Coda/Core/Player/AudioSources/CustomSource/LXScriptRuntime.swift

@@ -369,6 +369,10 @@ struct SearchView: View {
                                 : String(localized: "搜索：\(searchText)"))
         .onChange(of: mode.searchProviders) { session.platformsChanged(to: $0) }
         .task(id: "\(MusicProviderContext.shared.current.rawValue):keywords:\(searchText)") {
+            // Explore shows shelves, not the hot list; running this there
+            // competed with the shelves for the same plugin runtime and
+            // their playlist requests came back empty.
+            guard !showsExploreShelves else { return }
             searchKeywords = []
             let provider = MusicProviderContext.shared.current
             let keyword = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -705,8 +709,9 @@ struct SearchView: View {
         if words.count < 10, let artists = try? await MusicLibrary.topArtists(limit: 20) {
             words += artists.map(\.name)
         }
-        return SearchKeywords.unique(words, excluding: "", limit: 10)
-            .filter { !existing.contains($0) }
+        // Filter before truncating, or overlaps with the existing words
+        // leave the hot list short of ten.
+        return SearchKeywords.unique(words.filter { !existing.contains($0) }, excluding: "", limit: 10)
     }
 
     private var scopePicker: some View {
