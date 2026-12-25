@@ -43,6 +43,7 @@ actor AppleArtworkResolver {
     private var entries: [String: Entry]
     private var failures: [String: Date] = [:]
     private var inflight: [String: Task<String?, Never>] = [:]
+    private var saveTask: Task<Void, Never>?
 
     init(session: URLSession = AppleArtworkResolver.defaultSession,
          directory: URL = CodaPaths.networkCache) {
@@ -103,13 +104,18 @@ actor AppleArtworkResolver {
 
     /// The Apple high-resolution cover for this song, or nil to keep the
     /// original. `duration` is in seconds, 0 when unknown.
-    func cover(title: String, artist: String, album: String, duration: TimeInterval = 0) async -> URL? {
-        let key = "cover|\(RecordingMatcher.normalized(artist))|\(RecordingMatcher.normalized(album))|\(RecordingMatcher.normalized(title))"
+    func cover(title: String, artist: String, album: String, duration: TimeInterval = 0,
+               pixelSize: Int = 1200) async -> URL? {
+        // Album known: one lookup serves every track row of that album.
+        let albumKey = RecordingMatcher.normalized(album)
+        let key = albumKey.isEmpty
+            ? "cover|\(pixelSize)|\(RecordingMatcher.normalized(artist))||\(RecordingMatcher.normalized(title))"
+            : "cover|\(pixelSize)|\(RecordingMatcher.normalized(artist))|\(albumKey)"
         guard !RecordingMatcher.normalized(title).isEmpty,
               !RecordingMatcher.normalized(artist).isEmpty else { return nil }
         return await resolve(key) { [session] in
             try await Self.fetchCover(title: title, artist: artist, album: album,
-                                      duration: duration, session: session)
+                                      duration: duration, pixelSize: pixelSize, session: session)
         }
     }
 
@@ -148,9 +154,16 @@ actor AppleArtworkResolver {
             Date().timeIntervalSince($0.value.checkedAt)
                 < ($0.value.url != nil ? Self.positiveLifetime : Self.negativeLifetime)
         }
-        try? FileManager.default.createDirectory(at: indexURL.deletingLastPathComponent(),
-                                                 withIntermediateDirectories: true)
-        try? JSONEncoder().encode(entries).write(to: indexURL, options: .atomic)
+        // Debounce: a page of rows resolving together rewrites the whole
+        // index once, not once per row.
+        saveTask?.cancel()
+        saveTask = Task { [entries, indexURL] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            try? FileManager.default.createDirectory(at: indexURL.deletingLastPathComponent(),
+                                                     withIntermediateDirectories: true)
+            try? JSONEncoder().encode(entries).write(to: indexURL, options: .atomic)
+        }
     }
 
     private func noteFailure(_ key: String) { failures[key] = Date() }
@@ -318,21 +331,23 @@ actor AppleArtworkResolver {
     }
 
     private static func fetchCover(title: String, artist: String, album: String,
-                                   duration: TimeInterval, session: URLSession) async throws -> String? {
+                                   duration: TimeInterval, pixelSize: Int = 1200,
+                                   session: URLSession) async throws -> String? {
         let target = RecordingTarget(title: title, artists: [artist], album: album, duration: duration)
+        // Album known: the album itself is a strict identity for its cover,
+        // and one result serves every row of the album.
+        if !album.isEmpty {
+            let albums = try await search(term: "\(album) \(artist)", entity: "album", session: session)
+            if let found = pickAlbumCover(from: albums, target: target, pixelSize: pixelSize) { return found }
+        }
         let songs = try await search(term: "\(title) \(artist)", entity: "song", session: session)
-        if let found = pickCover(from: songs, target: target) { return found }
-        // The song may be filed under a compilation; the album itself is
-        // still a strict identity for its cover.
-        guard !album.isEmpty else { return nil }
-        let albums = try await search(term: "\(album) \(artist)", entity: "album", session: session)
-        return pickAlbumCover(from: albums, target: target)
+        return pickCover(from: songs, target: target, pixelSize: pixelSize)
     }
 
     /// Strict cover identity: same base title, main artist credited, and
     /// either the same album or a near-identical length. Among those, the
     /// same-album hit wins; a wrong cover is worse than the original.
-    static func pickCover(from results: [SearchResponse.Result], target: RecordingTarget) -> String? {
+    static func pickCover(from results: [SearchResponse.Result], target: RecordingTarget, pixelSize: Int = 1200) -> String? {
         var best: (score: Double, url: String)?
         for result in results {
             guard let track = result.trackName, let artist = result.artistName,
@@ -346,26 +361,26 @@ actor AppleArtworkResolver {
             guard sameAlbum || sameLength else { continue }
             let score = (sameAlbum ? 20.0 : 0) + (sameLength ? 10.0 : 0) + (match.exact ? 4 : 0)
             if best == nil || score > best!.score {
-                best = (score, upgradedArtworkURL(artwork))
+                best = (score, upgradedArtworkURL(artwork, pixelSize: pixelSize))
             }
         }
         return best?.url
     }
 
-    static func pickAlbumCover(from results: [SearchResponse.Result], target: RecordingTarget) -> String? {
+    static func pickAlbumCover(from results: [SearchResponse.Result], target: RecordingTarget, pixelSize: Int = 1200) -> String? {
         for result in results {
             guard let collection = result.collectionName, let artist = result.artistName,
                   let artwork = result.artworkUrl100,
                   RecordingTitle(collection).base == target.album, !target.album.isEmpty,
                   RecordingMatcher.creditsMainArtist([artist], target: target) else { continue }
-            return upgradedArtworkURL(artwork)
+            return upgradedArtworkURL(artwork, pixelSize: pixelSize)
         }
         return nil
     }
 
     /// `…/100x100bb.jpg` serves any square size from the same path.
-    static func upgradedArtworkURL(_ url: String) -> String {
-        url.replacingOccurrences(of: "100x100bb", with: "1200x1200bb")
+    static func upgradedArtworkURL(_ url: String, pixelSize: Int = 1200) -> String {
+        url.replacingOccurrences(of: "100x100bb", with: "\(pixelSize)x\(pixelSize)bb")
     }
 }
 
@@ -378,6 +393,8 @@ struct AppleCoverImage: View {
     var album: String = ""
     var duration: TimeInterval = 0
     var animated: Bool = true
+    /// Row covers only need ~200px; heroes keep the 1200 default.
+    var pixelSize: Int = 200
 
     @State private var appleURL: URL?
     @State private var resolvedKey: String?
@@ -390,7 +407,8 @@ struct AppleCoverImage: View {
             .task(id: key) {
                 guard AppleArtworkResolver.isEnabled else { return }
                 let found = await AppleArtworkResolver.shared.cover(
-                    title: title, artist: artist, album: album, duration: duration)
+                    title: title, artist: artist, album: album, duration: duration,
+                    pixelSize: pixelSize)
                 guard !Task.isCancelled else { return }
                 appleURL = found
                 resolvedKey = key
