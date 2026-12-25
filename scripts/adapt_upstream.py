@@ -60,3 +60,30 @@ adapt(
         ),
     ],
 )
+
+# Explore shelves (upstream 1e8deb6): the settled-empty state shows a bare
+# 暂无歌单 with no retry, and diagnostic errors get truncated at 2 lines.
+adapt(
+    "coda/Sources/Coda/Features/Explore/ExploreShelves.swift",
+    [
+        (
+            '                    Text(error).foregroundStyle(.secondary).lineLimit(2)',
+            '                    Text(error).foregroundStyle(.secondary).lineLimit(4)',
+        ),
+        (
+            '''            } else if model.items.isEmpty, !model.isLoading, model.isSettled {
+                Text("暂无歌单")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 120)''',
+            '''            } else if model.items.isEmpty, !model.isLoading, model.isSettled {
+                HStack(spacing: Theme.Spacing.control) {
+                    Text("暂无歌单").foregroundStyle(.secondary)
+                    Button("重试") { Task { await model.refresh(category, force: true) } }
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .font(Theme.Typography.secondary)
+                .frame(maxWidth: .infinity, minHeight: 120)''',
+        ),
+    ],
+)

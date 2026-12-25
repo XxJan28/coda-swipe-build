@@ -53,6 +53,29 @@ workflows:
                         "SearchView(query: query, showsExploreShelves: false)", 1)
           p.write_text(s)
           print("Navigation adapted")
+          p = pathlib.Path("coda/Sources/Coda/Features/Explore/ExploreShelves.swift")
+          s = p.read_text()
+          def rep2(old, new):
+              global s
+              assert old in s, old
+              s = s.replace(old, new, 1)
+          rep2('Text(error).foregroundStyle(.secondary).lineLimit(2)',
+               'Text(error).foregroundStyle(.secondary).lineLimit(4)')
+          rep2('''} else if model.items.isEmpty, !model.isLoading, model.isSettled {
+                  Text("暂无歌单")
+                      .foregroundStyle(.secondary)
+                      .frame(maxWidth: .infinity, minHeight: 120)''',
+               '''} else if model.items.isEmpty, !model.isLoading, model.isSettled {
+                  HStack(spacing: Theme.Spacing.control) {
+                      Text("暂无歌单").foregroundStyle(.secondary)
+                      Button("重试") { Task { await model.refresh(category, force: true) } }
+                          .frame(minWidth: 44, minHeight: 44)
+                          .contentShape(Rectangle())
+                  }
+                  .font(Theme.Typography.secondary)
+                  .frame(maxWidth: .infinity, minHeight: 120)''')
+          p.write_text(s)
+          print("ExploreShelves adapted")
           PYEOF
           cp patch/GlassTabBar.swift coda/Sources/Coda/Features/GlassTabBar.swift
           cp patch/IOSMainWindow.swift coda/Sources/Coda/Features/IOSMainWindow.swift
@@ -133,6 +156,13 @@ workflows:
             INFOPLIST_KEY_CFBundleName="Ruby" \
             build
           APP="/tmp/ios-dd/Build/Products/Release-iphoneos/CodaIOS.app"
+          # Settings › 关于 reads CodaGitCommit; stamp branch + short commit
+          # so the phone can be matched to the exact build.
+          COMMIT_LABEL="${CM_COMMIT:0:7} ${CM_BRANCH:-final-ios27-tabview}"
+          /usr/libexec/PlistBuddy -c "Add :CodaGitCommit string $COMMIT_LABEL" "$APP/Info.plist" \
+            || /usr/libexec/PlistBuddy -c "Set :CodaGitCommit $COMMIT_LABEL" "$APP/Info.plist"
+          echo "CodaGitCommit: $COMMIT_LABEL"
+          /usr/libexec/PlistBuddy -c 'Print :CodaGitCommit' "$APP/Info.plist"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$APP/Info.plist"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleName' "$APP/Info.plist"
