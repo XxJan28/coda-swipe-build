@@ -62,18 +62,18 @@ workflows:
           rep2('Text(error).foregroundStyle(.secondary).lineLimit(2)',
                'Text(error).foregroundStyle(.secondary).lineLimit(4)')
           rep2('''} else if model.items.isEmpty, !model.isLoading, model.isSettled {
-                  Text("暂无歌单")
-                      .foregroundStyle(.secondary)
-                      .frame(maxWidth: .infinity, minHeight: 120)''',
-               '''} else if model.items.isEmpty, !model.isLoading, model.isSettled {
-                  HStack(spacing: Theme.Spacing.control) {
-                      Text("暂无歌单").foregroundStyle(.secondary)
-                      Button("重试") { Task { await model.refresh(category, force: true) } }
-                          .frame(minWidth: 44, minHeight: 44)
-                          .contentShape(Rectangle())
-                  }
-                  .font(Theme.Typography.secondary)
-                  .frame(maxWidth: .infinity, minHeight: 120)''')
+                          Text("暂无歌单")
+                              .foregroundStyle(.secondary)
+                              .frame(maxWidth: .infinity, minHeight: 120)''',
+                       '''} else if model.items.isEmpty, !model.isLoading, model.isSettled {
+                          HStack(spacing: Theme.Spacing.control) {
+                              Text("暂无歌单").foregroundStyle(.secondary)
+                              Button("重试") { Task { await model.refresh(category, force: true) } }
+                                  .frame(minWidth: 44, minHeight: 44)
+                                  .contentShape(Rectangle())
+                          }
+                          .font(Theme.Typography.secondary)
+                          .frame(maxWidth: .infinity, minHeight: 120)''')
           p.write_text(s)
           print("ExploreShelves adapted")
           PYEOF
