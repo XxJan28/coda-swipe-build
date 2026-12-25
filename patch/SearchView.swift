@@ -535,17 +535,16 @@ struct SearchView: View {
         // never replays the keyboard.
         .task(id: focusRequested) {
             guard focusRequested else { return }
-            await Task.yield()
-            guard !Task.isCancelled, focusRequested else { return }
             focusRequested = false
+            scrollProxy.scrollTo(Self.pageTopID, anchor: .top)
             #if os(macOS)
             searchFocused = true
-            PerfSignpost.mark("搜索", "聚焦置位")
             #elseif os(iOS)
             if UIDevice.current.userInterfaceIdiom == .phone {
                 searchFocused = true
             }
             #endif
+            PerfSignpost.mark("搜索", "聚焦置位")
         }
         }
     }

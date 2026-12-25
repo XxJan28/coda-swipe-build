@@ -1053,7 +1053,7 @@ public struct IOSMainWindow: View {
         Binding(get: { nativeTab }, set: { tab in
             nativeTab = tab
             if tab == .searchPage {
-                DispatchQueue.main.async { searchFocusRequested = true }
+                searchFocusRequested = true
             }
         })
     }
