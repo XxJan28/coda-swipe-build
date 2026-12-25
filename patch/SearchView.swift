@@ -334,12 +334,20 @@ struct SearchView: View {
     @State private var searchKeywords: [String] = []
     @FocusState private var searchFocused: Bool
     @Binding private var focusRequested: Bool
+    /// True only for the 探索 tab: shelves only, no search field, no hot
+    /// keywords. False for the independent 搜索 page, which never mounts
+    /// `ExploreShelves`, so it cannot load or clear the explore shelves.
+    private let showsExploreShelves: Bool
+    @AppStorage("recentSearches") private var recentSearchesJSON = "[]"
+
     #if os(iOS)
     @Environment(\.iPadChrome) private var iPadChrome
     #endif
 
-    init(query: String, focusRequested: Binding<Bool> = .constant(false)) {
+    init(query: String, focusRequested: Binding<Bool> = .constant(false),
+         showsExploreShelves: Bool = true) {
         _focusRequested = focusRequested
+        self.showsExploreShelves = showsExploreShelves
         _session = StateObject(wrappedValue: SearchSession(query: query))
         _searchText = State(initialValue: query)
     }
@@ -347,6 +355,7 @@ struct SearchView: View {
     var body: some View {
         searchPage
         .onSubmit(of: .search) {
+            recordRecentSearch(searchText)
             session.setQuery(searchText)
             #if os(iOS)
             if UIDevice.current.userInterfaceIdiom == .pad, iPadChrome == .legacy {
@@ -358,7 +367,7 @@ struct SearchView: View {
             session.setQuery(newValue)
         }
         .appTabRootNavigationTitle(searchText.isEmpty
-                                ? String(localized: "探索")
+                                ? String(localized: showsExploreShelves ? "探索" : "搜索")
                                 : String(localized: "搜索：\(searchText)"))
         .onChange(of: mode.searchProviders) { session.platformsChanged(to: $0) }
         .task(id: "\(MusicProviderContext.shared.current.rawValue):keywords:\(searchText)") {
@@ -459,21 +468,29 @@ struct SearchView: View {
                 #if os(iOS)
                 AppTabRootTitleHeader(pageGapBelow: Theme.Spacing.section + 8)
                     .id(Self.pageTopID)
-                if UIDevice.current.userInterfaceIdiom == .pad || phoneLayout.isEnabled {
+                if !showsExploreShelves,
+                   UIDevice.current.userInterfaceIdiom == .pad || phoneLayout.isEnabled {
                     inlineSearchField
                         .padding(.horizontal, phoneLayout.contentInset)
                         .pageHeaderTopPadding(8)
                         .aboveHorizontalScroller()
                 }
                 #else
-                if phoneLayout.isEnabled {
+                if !showsExploreShelves, phoneLayout.isEnabled {
                     inlineSearchField
                         .padding(.horizontal, phoneLayout.contentInset)
                         .pageHeaderTopPadding(8)
                         .aboveHorizontalScroller()
                 }
                 #endif
-                if MusicProviderContext.shared.current.supports(.searchSuggestions) {
+                if !showsExploreShelves, searchText.trimmingCharacters(in: .whitespaces).isEmpty {
+                    recentSearchesSection
+                }
+                if !showsExploreShelves,
+                   MusicProviderContext.shared.current.supports(.searchSuggestions) {
+                    if searchText.trimmingCharacters(in: .whitespaces).isEmpty {
+                        sectionHeader("热门搜索")
+                    }
                     keywordChips
                         .accessibilityElement(children: .contain)
                         .accessibilityIdentifier("searchKeywordChips")
@@ -491,8 +508,8 @@ struct SearchView: View {
                                           source: resultsSource(aggregating: aggregating))
                             .id(aggregating ? session.scope.title : "")
                             .contentCrossfade(on: session.scope)
-                    } else {
-                        // 探索 has no separate 精选 page in any layout: browse here.
+                    } else if showsExploreShelves {
+                        // 探索: 排行榜和歌单货架 only.
                         ExploreShelves()
                     }
                 }
@@ -512,28 +529,14 @@ struct SearchView: View {
         #if os(iOS)
         .scrollDismissesKeyboard(.interactively)
         #endif
-        // One-shot focus request from an explicit search action (the Mac
-        // sidebar, the iPhone bottom bar's 搜索 button). Consumed here, in
-        // order — scroll to the top first on iPhone, then focus — so
-        // returning from a pushed page or switching tabs cannot replay the
-        // keyboard, and merely opening 探索 (which never sets it) does not
-        // raise one. iPad keeps its scroll position and does not focus.
+        // One-shot focus request, set only when the 搜索 tab key is tapped
+        // (including re-tapping it while already on the search page).
+        // Consumed here, so switching tabs or returning from a pushed page
+        // never replays the keyboard.
         .task(id: focusRequested) {
             guard focusRequested else { return }
             await Task.yield()
             guard !Task.isCancelled, focusRequested else { return }
-            #if os(iOS)
-            if UIDevice.current.userInterfaceIdiom == .phone {
-                withAnimation(.easeOut(duration: 0.3)) {
-                    scrollProxy.scrollTo(Self.pageTopID, anchor: .top)
-                }
-                try? await Task.sleep(for: .milliseconds(350))
-                guard !Task.isCancelled, focusRequested else { return }
-            }
-            #else
-            _ = scrollProxy
-            _ = Self.pageTopID
-            #endif
             focusRequested = false
             #if os(macOS)
             searchFocused = true
@@ -547,6 +550,55 @@ struct SearchView: View {
     }
 
     private static let pageTopID = "searchPageTop"
+
+    private var recentSearches: [String] {
+        (try? JSONDecoder().decode([String].self, from: Data(recentSearchesJSON.utf8))) ?? []
+    }
+
+    private func recordRecentSearch(_ raw: String) {
+        let keyword = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !keyword.isEmpty else { return }
+        var items = recentSearches.filter { $0 != keyword }
+        items.insert(keyword, at: 0)
+        items = Array(items.prefix(10))
+        if let data = try? JSONEncoder().encode(items),
+           let json = String(data: data, encoding: .utf8) {
+            recentSearchesJSON = json
+        }
+    }
+
+    private func sectionHeader(_ title: String) -> some View {
+        Text(title)
+            .font(.headline)
+            .padding(.horizontal, Theme.Layout.contentInset)
+    }
+
+    @ViewBuilder
+    private var recentSearchesSection: some View {
+        if !recentSearches.isEmpty {
+            VStack(alignment: .leading, spacing: Theme.Spacing.component) {
+                HStack {
+                    Text("最近搜索").font(.headline)
+                    Spacer()
+                    Button("清空") { recentSearchesJSON = "[]" }
+                        .font(.subheadline)
+                        .accessibilityLabel("清空最近搜索")
+                }
+                .padding(.horizontal, Theme.Layout.contentInset)
+                ScenePreservingScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 12) {
+                        ForEach(recentSearches, id: \.self) { keyword in
+                            Button { applyKeyword(keyword) } label: {
+                                Text(keyword).frame(minWidth: 52)
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                    .padding(.horizontal, Theme.Layout.contentInset)
+                }
+            }
+        }
+    }
 
     /// Shared scrolling gives the row room for a finger's contact radius on
     /// iPadOS 16; the minimum width and spacing keep one finger contact from
@@ -582,6 +634,7 @@ struct SearchView: View {
     /// End text input before replacing the query: an active iPad input
     /// session can otherwise keep its own text and swallow the chip tap.
     private func applyKeyword(_ keyword: String) {
+        recordRecentSearch(keyword)
         searchFocused = false
         searchText = keyword
         session.setQuery(keyword)

@@ -4,12 +4,15 @@ workflows:
     instance_type: mac_mini_m2
     max_build_duration: 60
     environment:
-      xcode: 26.3
+      # Xcode 27 required (iOS 27 only). Codemagic version labels for
+      # Xcode 27 may vary; `latest` must resolve to Xcode 27.x, verified
+      # by the `xcodebuild -version` check in the build script below.
+      xcode: latest
     triggering:
       events:
         - push
       branch_patterns:
-        - pattern: baseline-24c42d6-search-tab
+        - pattern: final-ios27-20251225
           include: true
     scripts:
       - name: Clone upstream Coda and apply swipe patch
@@ -17,6 +20,38 @@ workflows:
           set -e
           git clone https://github.com/Wow-CaiCai/Coda.git coda
           git -C coda checkout 1e8deb6
+          # Adapt upstream MainWindow (compact macOS/iPad chrome) to the
+          # iOS 27 tab model: new searchPage case, barOrder, and the system
+          # segmented CompactSystemTabBar instead of the removed custom
+          # GlassTabBar. Fails loudly if upstream text drifts.
+          python3 - <<'PYEOF'
+          import pathlib
+          p = pathlib.Path("coda/Sources/Coda/Features/MainWindow.swift")
+          s = p.read_text()
+          def rep(old, new):
+              global s
+              assert old in s, old
+              s = s.replace(old, new, 1)
+          rep("        case .library: return $libraryPath\n        }",
+              "        case .library: return $libraryPath\n        case .searchPage: return $searchPath\n        }")
+          rep("        case .library: libraryPath = []\n        }",
+              "        case .library: libraryPath = []\n        case .searchPage: searchPath = []\n        }")
+          rep("IOSTab.barItems.firstIndex { $0.tab == tab } ?? 0",
+              "IOSTab.barOrder.firstIndex(of: tab) ?? 0")
+          rep("GlassTabBar(items: IOSTab.barItems, selection: compactTabSelection, onReselect: popToRoot)",
+              "CompactSystemTabBar(selection: compactTabSelection, onReselect: popToRoot)")
+          rep("SearchView(query: \"\", focusRequested: searchFocusRequested)",
+              "SearchView(query: \"\", focusRequested: searchFocusRequested, showsExploreShelves: false)")
+          p.write_text(s)
+          print("MainWindow adapted")
+          p = pathlib.Path("coda/Sources/Coda/Features/Navigation.swift")
+          s = p.read_text()
+          assert "SearchView(query: query)" in s
+          s = s.replace("SearchView(query: query)",
+                        "SearchView(query: query, showsExploreShelves: false)", 1)
+          p.write_text(s)
+          print("Navigation adapted")
+          PYEOF
           cp patch/GlassTabBar.swift coda/Sources/Coda/Features/GlassTabBar.swift
           cp patch/IOSMainWindow.swift coda/Sources/Coda/Features/IOSMainWindow.swift
           cp patch/QueuePrefetcher.swift coda/Sources/Coda/Core/Player/QueuePrefetcher.swift
@@ -84,12 +119,14 @@ workflows:
         script: |
           set -e
           xcodebuild -version
+          xcodebuild -version | grep -E '^Xcode 27\.' || { echo 'Xcode 27 required'; exit 1; }
           cd coda
           xcodebuild -workspace ios/CodaIOS.xcworkspace -scheme CodaIOS \
             -configuration Release -destination 'generic/platform=iOS' \
             -derivedDataPath /tmp/ios-dd \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
             MARKETING_VERSION="0.1.7" CURRENT_PROJECT_VERSION="999" \
+            IPHONEOS_DEPLOYMENT_TARGET="27.0" \
             INFOPLIST_KEY_CFBundleDisplayName="Ruby" \
             INFOPLIST_KEY_CFBundleName="Ruby" \
             build

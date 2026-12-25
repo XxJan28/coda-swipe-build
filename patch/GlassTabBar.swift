@@ -2,24 +2,14 @@ import QuartzCore
 import SwiftUI
 
 enum IOSTab: Hashable {
-    case home, search, library
+    /// `search` is the 探索 tab (legacy name kept so MainWindow/CoverFlow
+    /// references stay valid); `searchPage` is the independent 搜索 page.
+    case home, search, library, searchPage
 }
 
 extension IOSTab {
-    /// Bottom navigation order shared by iPhone and compact windows.
-    static let barItems: [GlassTabBar.Item] = [
-        .init(tab: .home, title: "推荐", icon: "house"),
-        .init(tab: .search, title: "探索", icon: "safari"),
-        .init(tab: .library, title: "音乐库", icon: NavigationSymbol.library),
-    ]
-
-    /// iPhone portrait bar: the three tabs plus a search action in the same
-    /// capsule. The action is not a page; it points at the 探索 tab and asks
-    /// its page to scroll to the top and focus the search field. Compact
-    /// iPad/macOS windows keep the three-item `barItems` above.
-    static let phoneBarItems: [GlassTabBar.Item] = barItems + [
-        .init(tab: .search, title: "搜索", icon: "magnifyingglass", isSearchAction: true),
-    ]
+    /// Bottom navigation order: 推荐、探索、音乐库、搜索.
+    static let barOrder: [IOSTab] = [.home, .search, .library, .searchPage]
 }
 
 private struct CompactWindowLayoutKey: EnvironmentKey {
@@ -71,105 +61,6 @@ enum WindowLayout {
 }
 
 
-/// The navigation capsule stays fully expanded; every tab, search included,
-/// is a regular item in it.
-struct GlassTabBar: View {
-    struct Item: Identifiable {
-        let tab: IOSTab
-        let title: LocalizedStringKey
-        let icon: String
-        /// A search action rather than a tab: tapping it runs
-        /// `onSearchAction` and never becomes the selection.
-        var isSearchAction = false
-        var id: String { isSearchAction ? "searchAction" : "\(tab)" }
-    }
-
-    let items: [Item]
-    @Binding var selection: IOSTab
-    var onReselect: (IOSTab) -> Void = { _ in }
-    var onSearchAction: () -> Void = {}
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    /// Finger x (in content space) while actively dragging the pill; nil at rest.
-    @State private var dragX: CGFloat?
-    @State private var isDragging = false
-
-    private let innerInset: CGFloat = 4
-    private let contentHeight: CGFloat = 56
-    private var settle: Animation {
-        reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.35, dampingFraction: 0.82)
-    }
-
-    var body: some View {
-        GeometryReader { geo in
-            let count = max(items.count, 1)
-            let cellW = max(geo.size.width, 1) / CGFloat(count)
-            let selectedIndex = items.firstIndex { $0.tab == selection && !$0.isSearchAction } ?? 0
-            let restX = cellW * (CGFloat(selectedIndex) + 0.5)
-            let pillX = isDragging
-                ? min(max(dragX ?? restX, cellW / 2), geo.size.width - cellW / 2)
-                : restX
-
-            ZStack(alignment: .leading) {
-                selectionPill
-                    .frame(width: cellW - 8, height: contentHeight)
-                    .position(x: pillX, y: geo.size.height / 2)
-
-                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                    Button {
-                        if item.isSearchAction { onSearchAction() }
-                        else if selection == item.tab { onReselect(item.tab) }
-                        else { withAnimation(settle) { selection = item.tab } }
-                    } label: {
-                        itemLabel(item)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(selection == item.tab && !item.isSearchAction ? .isSelected : [])
-                    .frame(width: cellW, height: contentHeight)
-                    .position(x: cellW * (CGFloat(index) + 0.5), y: contentHeight / 2)
-                }
-            }
-            .contentShape(Rectangle())
-            .simultaneousGesture(dragGesture(cellW: cellW, count: count))
-        }
-        .frame(height: contentHeight)
-        .padding(innerInset)
-        .blocksTouchPassThrough(in: Capsule())
-        .modifier(LegacyTabSurface())
-    }
-
-    private func itemLabel(_ item: GlassTabBar.Item) -> some View {
-        TabBarItemLabel(title: Text(item.title), icon: item.icon,
-                        isSelected: selection == item.tab && !item.isSearchAction)
-    }
-
-    private var selectionPill: some View { TabSelectionPill() }
-
-    private func index(for x: CGFloat, cellW: CGFloat, count: Int) -> Int {
-        min(max(Int(x / cellW), 0), count - 1)
-    }
-
-    private func dragGesture(cellW: CGFloat, count: Int) -> some Gesture {
-        DragGesture(minimumDistance: 8)
-            .onChanged { value in
-                // Wait for a clear horizontal intent before "lifting" the pill,
-                // so a plain tap slides rather than teleporting to the finger.
-                guard abs(value.translation.width) > abs(value.translation.height), !items.isEmpty else { return }
-                if !isDragging && abs(value.translation.width) < 8 { return }
-                isDragging = true
-                dragX = value.location.x
-                let tab = items[index(for: value.location.x, cellW: cellW, count: count)].tab
-                if tab != selection { selection = tab }   // live switch, pill tracks finger
-            }
-            .onEnded { value in
-                guard isDragging, !items.isEmpty else { return }
-                let tab = items[index(for: value.location.x, cellW: cellW, count: count)].tab
-                withAnimation(settle) { selection = tab; dragX = nil; isDragging = false }
-            }
-    }
-}
-
 /// One tab bar item: icon over title, tinted when selected.
 struct TabBarItemLabel: View {
     struct Metrics {
@@ -212,22 +103,23 @@ struct TabBarItemLabel: View {
     }
 }
 
-/// The sliding indicator — a bar-height capsule with Telegram's faint tint.
-struct TabSelectionPill: View {
-    @Environment(\.colorScheme) private var colorScheme
+/// Compact-window (macOS / narrow iPad) tab switcher. The iPhone uses the
+/// system `TabView` only; this is a plain system segmented control, not a
+/// custom-drawn tab bar, kept so MainWindow's compact chrome still compiles
+/// and works after the custom GlassTabBar was removed.
+struct CompactSystemTabBar: View {
+    @Binding var selection: IOSTab
+    var onReselect: (IOSTab) -> Void = { _ in }
 
     var body: some View {
-        Capsule(style: .continuous)
-            .fill(colorScheme == .dark
-                  ? Color.white.opacity(0.10)
-                  : Color.black.opacity(0.075))
-    }
-}
-
-/// Shared floating glass material for the tab capsule.
-struct LegacyTabSurface: ViewModifier {
-    func body(content: Content) -> some View {
-        content.modifier(FloatingGlassSurface(shape: Capsule(), interactive: true))
+        Picker("", selection: $selection) {
+            Text("推荐").tag(IOSTab.home)
+            Text("探索").tag(IOSTab.search)
+            Text("音乐库").tag(IOSTab.library)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .accessibilityLabel("页面切换")
     }
 }
 
@@ -334,6 +226,7 @@ struct IOSMiniPlayerBar: View {
             // still goes to the previous track. Extracted (and Equatable)
             // so swipe-offset frames don't rebuild the buttons.
             MiniPlayerControls(
+                showsNext: !presentation.isInline,
                 isPlaying: player.isPlaying,
                 isLoading: player.showsPlaybackLoading,
                 suppressTapUntil: suppressTapUntil,
@@ -664,6 +557,9 @@ private struct MiniPlayerPagingSummary: View {
 /// 44pt hit area (HIG minimum) with negative padding keeping the old
 /// 36pt layout footprint, so the bar's height and text width don't move.
 private struct MiniPlayerControls: View, Equatable {
+    /// Inline (minimized tab bar) keeps only cover/title/play; the expanded
+    /// accessory also shows next-track.
+    let showsNext: Bool
     let isPlaying: Bool
     let isLoading: Bool
     /// When tap suppression ends. Passed as a date and judged at tap time:
@@ -683,7 +579,8 @@ private struct MiniPlayerControls: View, Equatable {
     // swipe, so the buttons rebuild once then, not per swipe frame.
     // Anything added here must join the comparison for the same reason.
     static func == (lhs: MiniPlayerControls, rhs: MiniPlayerControls) -> Bool {
-        lhs.isPlaying == rhs.isPlaying
+        lhs.showsNext == rhs.showsNext
+            && lhs.isPlaying == rhs.isPlaying
             && lhs.isLoading == rhs.isLoading
             && lhs.suppressTapUntil == rhs.suppressTapUntil
             && lhs.tint == rhs.tint
@@ -700,10 +597,12 @@ private struct MiniPlayerControls: View, Equatable {
                                   height: 44, action: { guard !tapSuppressed else { return }; player.togglePlayPause() })
                 .padding(-4)
 
-            PlayerTransportButton(icon: "forward.fill", label: "下一首", size: 20,
-                                  width: 44, tint: tint, height: 44, action: { guard !tapSuppressed else { return }; player.next() })
-                .padding(-4)
-                .transition(drawsBackground ? .identity : .opacity)
+            if showsNext {
+                PlayerTransportButton(icon: "forward.fill", label: "下一首", size: 20,
+                                      width: 44, tint: tint, height: 44, action: { guard !tapSuppressed else { return }; player.next() })
+                    .padding(-4)
+                    .transition(.opacity)
+            }
         }
     }
 }
@@ -713,7 +612,7 @@ enum LandscapeShortcut: Hashable {
     case tab(IOSTab)
     case library(Destination)
 
-    static let leading: [LandscapeShortcut] = [.tab(.home), .tab(.search), .tab(.library)]
+    static let leading: [LandscapeShortcut] = [.tab(.home), .tab(.search), .tab(.library), .tab(.searchPage)]
     static let trailing: [LandscapeShortcut] = [.library(.cloud), .library(.recents), .library(.downloaded), .library(.collections)]
 
     var icon: String {
@@ -721,6 +620,7 @@ enum LandscapeShortcut: Hashable {
         case .tab(.home): return "house"
         case .tab(.search): return "safari"
         case .tab(.library): return NavigationSymbol.library
+        case .tab(.searchPage): return "magnifyingglass"
         case .library(.cloud): return "icloud"
         case .library(.recents): return "clock"
         case .library(.downloaded): return "arrow.down"
@@ -733,6 +633,7 @@ enum LandscapeShortcut: Hashable {
         case .tab(.home): return String(localized: "推荐")
         case .tab(.search): return String(localized: "探索")
         case .tab(.library): return String(localized: "音乐库")
+        case .tab(.searchPage): return String(localized: "搜索")
         case .library(.cloud): return String(localized: "云盘")
         case .library(.recents): return String(localized: "最近")
         case .library(.downloaded): return String(localized: "下载")
