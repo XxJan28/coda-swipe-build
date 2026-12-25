@@ -466,7 +466,9 @@ struct SearchView: View {
     private var mixedResults: some View {
         ScrollViewReader { scrollProxy in
         ScenePreservingScrollView {
-            VStack(alignment: .leading, spacing: Theme.Spacing.section) {
+            // Lazy: a plain VStack mounts every explore shelf (and fires
+            // every shelf request) before it scrolls into view.
+            LazyVStack(alignment: .leading, spacing: Theme.Spacing.section) {
                 #if os(iOS)
                 AppTabRootTitleHeader(pageGapBelow: Theme.Spacing.section + 8)
                     .id(Self.pageTopID)
