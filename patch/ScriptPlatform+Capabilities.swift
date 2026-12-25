@@ -678,7 +678,7 @@ extension ScriptPlatform: PlatformHomeFeed, PlatformExplore, PlatformQishuiFeed 
         var next = cursor
         next.offset += size
         let playlists = try summaries(value)
-        return .init(playlists: playlists, next: (value["hasMore"]?.bool ?? (playlists.count >= size)) ? next : nil)
+        return .init(playlists: playlists, next: (value["hasMore"]?.bool ?? (playlists.count >= size)) ? next : nil, rawCount: PluginModels.items(value).count)
     }
 }
 
