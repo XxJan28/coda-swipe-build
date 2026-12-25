@@ -1676,36 +1676,21 @@ module.exports.activate = function (coda) {
           { id: 'category:官方', title: '官方', tier: 'curated' },
         ].concat(STYLES.map((name) => ({ id: 'category:' + name, title: name, tier: 'styles' }))),
         async getSectionItems(id, offset, limit) {
-          // Temporary diagnostic (1.1.3-ruby): an empty first page throws
-          // with the feed id, the API code and the response's top-level
-          // field names only — never cookies or account data — so the
-          // shelf shows why it is empty instead of a bare 暂无歌单.
-          const diagnose = (items, json) => {
-            if (offset > 0 || items.length) return;
-            const code = isObject(json) ? int(json.code) : null;
-            const fields = isObject(json) ? Object.keys(json).join(',') : typeof json;
-            throw fail('empty-result',
-              '诊断 feed=' + id + ' code=' + (code == null ? '无' : code) + ' fields=' + fields,
-              { feed: id, code: code, fields: fields });
-          };
           if (id === 'recommended') {
             if (offset > 0) return { items: [], hasMore: false };
             const json = await eapi('/personalized/playlist', { limit: 100, total: true, n: 1000 });
             const items = playlists(json.result);
-            diagnose(items, json);
             return { items: items, hasMore: false };
           }
           if (id === 'highQuality') {
             const before = offset > 0 ? highQualityCursors.get(offset) : 0;
             if (before == null) return { items: [], hasMore: false };
             const page = await highQuality('全部', limit, before);
-            diagnose(page.items, page.diag);
             if (page.hasMore) highQualityCursors.set(offset + limit, page.before);
             return { items: page.items, hasMore: page.hasMore && page.before !== before };
           }
           const category = id.indexOf('category:') === 0 ? id.slice('category:'.length) : id;
           const page = await categoryPlaylists(category, 'hot', limit, offset);
-          diagnose(page.items, page.diag);
           return { items: page.items, hasMore: page.hasMore === true && offset + limit < 500 };
         },
       },
@@ -1845,12 +1830,10 @@ module.exports.activate = function (coda) {
         },
         async getCategoryPlaylists(category, order, limit, offset) {
           const page = await categoryPlaylists(category, order, limit, offset);
-          delete page.diag;
           return page;
         },
         async getHighQualityPlaylists(category, limit, before) {
           const page = await highQuality(category, limit, before);
-          delete page.diag;
         },
         async getDailyCollections() {
           requireSession();
@@ -1962,7 +1945,7 @@ module.exports.activate = function (coda) {
 
   async function categoryPlaylists(category, order, limit, offset) {
     const json = await eapi('/playlist/list', { cat: str(category) || '全部', order: str(order) || 'hot', limit: limit, offset: offset, total: true });
-    const out = { items: playlists(json.playlists), diag: json };
+    const out = { items: playlists(json.playlists) };
     if (int(json.total) != null) out.total = int(json.total);
     if (typeof json.more === 'boolean') out.hasMore = json.more;
     return out;
@@ -1970,7 +1953,7 @@ module.exports.activate = function (coda) {
 
   async function highQuality(category, limit, before) {
     const json = await eapi('/playlist/highquality/list', { cat: str(category) || '全部', limit: limit, lasttime: before || 0, total: true });
-    const out = { items: playlists(json.playlists), diag: json };
+    const out = { items: playlists(json.playlists) };
     if (int(json.lasttime) != null) out.before = int(json.lasttime);
     if (typeof json.more === 'boolean') out.hasMore = json.more;
     return out;
