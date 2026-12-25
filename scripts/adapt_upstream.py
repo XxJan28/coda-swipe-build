@@ -32,6 +32,10 @@ adapt(
             "        case .library: libraryPath = []\n        case .searchPage: searchPath = []\n        }",
         ),
         (
+            "        case .library: .account\n        }",
+            "        case .library: .account\n        case .searchPage: .search\n        }",
+        ),
+        (
             "IOSTab.barItems.firstIndex { $0.tab == tab } ?? 0",
             "IOSTab.barOrder.firstIndex(of: tab) ?? 0",
         ),

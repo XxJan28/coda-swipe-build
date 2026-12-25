@@ -36,6 +36,8 @@ workflows:
               "        case .library: return $libraryPath\n        case .searchPage: return $searchPath\n        }")
           rep("        case .library: libraryPath = []\n        }",
               "        case .library: libraryPath = []\n        case .searchPage: searchPath = []\n        }")
+          rep("        case .library: .account\n        }",
+              "        case .library: .account\n        case .searchPage: .search\n        }")
           rep("IOSTab.barItems.firstIndex { $0.tab == tab } ?? 0",
               "IOSTab.barOrder.firstIndex(of: tab) ?? 0")
           rep("GlassTabBar(items: IOSTab.barItems, selection: compactTabSelection, onReselect: popToRoot)",
