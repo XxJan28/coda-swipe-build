@@ -127,3 +127,19 @@ adapt(
         ),
     ],
 )
+
+# Perf P1-6: avoid deep-comparing the whole track list on every body
+# update; publish on a cheap revision key instead.
+adapt(
+    "coda/Sources/Coda/Features/Shared/PhoneCoverFlow.swift",
+    [
+        (
+            "            .onChange(of: songs, perform: publish)",
+            "            .onChange(of: songs.revisionKey) { _ in publish(songs) }",
+        ),
+        (
+            "    let context: PlayContext?\n}",
+            "    let context: PlayContext?\n\n    /// Cheap change key: avoids Equatable deep-compare of all tracks.\n    var revisionKey: String {\n        \"\\(title)|\\(tracks.count)|\\(tracks.first?.id ?? 0)|\\(tracks.last?.id ?? 0)|\\(isLoading)|\\(cover ?? \"\")\"\n    }\n}",
+        ),
+    ],
+)

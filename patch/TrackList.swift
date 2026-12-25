@@ -1001,7 +1001,7 @@ struct TrackListView: View {
                     // its loading skeleton, whatever the track count.
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: MusicLibraryTrackLayout.dividedColumnSpacing), count: columns),
                               alignment: .leading, spacing: rowSpacing) {
-                        rows(in: tracks.indices)
+                        rows(in: tracks.indices, identities: occurrenceIDs)
                     }
                     .overlay {
                         if showsColumnSeparator {
@@ -1015,7 +1015,7 @@ struct TrackListView: View {
                         }
                     }
                 } else {
-                    LazyVStack(spacing: rowSpacing) { rows(in: tracks.indices) }
+                    LazyVStack(spacing: rowSpacing) { rows(in: tracks.indices, identities: occurrenceIDs) }
                 }
             #if os(macOS)
             case .singleRow(let index):
@@ -1043,8 +1043,7 @@ struct TrackListView: View {
         }
     }
 
-    private func rows(in range: Range<Int>) -> some View {
-        let identities = occurrenceIDs
+    private func rows(in range: Range<Int>, identities: [String]) -> some View {
         return ForEach(range.map { (index: $0, id: identities[$0]) }, id: \.id) { index, _ in
             row(at: index)
         }
