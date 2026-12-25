@@ -1,0 +1,80 @@
+name: iOS 27 unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - final-ios27-tabview
+
+permissions:
+  contents: read
+
+jobs:
+  ipa:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode 27
+        run: |
+          set -e
+          ls -d /Applications/Xcode*.app
+          if [ -d /Applications/Xcode_27.app ]; then
+            echo "DEVELOPER_DIR=/Applications/Xcode_27.app/Contents/Developer" >> "$GITHUB_ENV"
+          fi
+          xcodebuild -version
+          xcodebuild -version | grep -E '^Xcode 27\.' || { echo 'Xcode 27 required'; exit 1; }
+
+      - name: Assemble app (upstream 1e8deb6 + patch)
+        run: |
+          set -e
+          git clone https://github.com/Wow-CaiCai/Coda.git coda
+          git -C coda checkout 1e8deb6
+          python3 scripts/adapt_upstream.py
+          grep -E '^\s+cp patch/' codemagic.yaml | sed 's/^ *//' | while read -r line; do
+            echo "$line"
+            eval "$line"
+          done
+
+      - name: Build unsigned iOS app (Xcode 27, iOS 27)
+        run: |
+          set -o pipefail
+          xcodebuild -workspace coda/ios/CodaIOS.xcworkspace \
+            -scheme CodaIOS \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath /tmp/ios-dd \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            IPHONEOS_DEPLOYMENT_TARGET=27.0 \
+            MARKETING_VERSION="0.1.7" CURRENT_PROJECT_VERSION="999" \
+            INFOPLIST_KEY_CFBundleDisplayName="Ruby" \
+            INFOPLIST_KEY_CFBundleName="Ruby" \
+            build 2>&1 | tee xcodebuild.log
+
+      - name: Package unsigned IPA
+        run: |
+          set -e
+          APP="/tmp/ios-dd/Build/Products/Release-iphoneos/CodaIOS.app"
+          test -d "$APP"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP/Info.plist"
+          rm -rf Payload Coda-swipe.ipa
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry Coda-swipe.ipa Payload
+          ls -lh Coda-swipe.ipa
+          shasum -a 256 Coda-swipe.ipa
+
+      - name: Upload IPA and build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios27-unsigned-ipa
+          path: |
+            Coda-swipe.ipa
+            xcodebuild.log
+          if-no-files-found: warn
