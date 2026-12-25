@@ -9,14 +9,16 @@ workflows:
       events:
         - push
       branch_patterns:
-        - pattern: main
+        - pattern: baseline-24c42d6-search-tab
           include: true
     scripts:
       - name: Clone upstream Coda and apply swipe patch
         script: |
           set -e
-          git clone --depth 1 https://github.com/Wow-CaiCai/Coda.git coda
+          git clone https://github.com/Wow-CaiCai/Coda.git coda
+          git -C coda checkout 1e8deb6
           cp patch/GlassTabBar.swift coda/Sources/Coda/Features/GlassTabBar.swift
+          cp patch/IOSMainWindow.swift coda/Sources/Coda/Features/IOSMainWindow.swift
           cp patch/QueuePrefetcher.swift coda/Sources/Coda/Core/Player/QueuePrefetcher.swift
           cp patch/PlayerService.swift coda/Sources/Coda/Core/Player/PlayerService.swift
           cp patch/PlaybackSourceResolver.swift coda/Sources/Coda/Core/Player/PlaybackSourceResolver.swift
@@ -53,8 +55,6 @@ workflows:
           cp patch/PanelRefresh.swift coda/Sources/Coda/Features/Shared/PanelRefresh.swift
           cp patch/NowPlayingPresentation.swift coda/Sources/Coda/Features/Player/NowPlayingPresentation.swift
           cp patch/SearchView.swift coda/Sources/Coda/Features/Pages/SearchView.swift
-          cp patch/AggregateExplore.swift coda/Sources/Coda/Features/Explore/AggregateExplore.swift
-          cp patch/ExploreShelves.swift coda/Sources/Coda/Features/Explore/ExploreShelves.swift
           cp patch/EncryptedAudio.swift coda/Sources/Coda/Core/Decryption/EncryptedAudio.swift
           cp patch/JSONValue.swift coda/Sources/Coda/Core/Models/JSONValue.swift
           cp patch/LXScriptRuntime.swift coda/Sources/Coda/Core/Player/AudioSources/CustomSource/LXScriptRuntime.swift
@@ -80,9 +80,6 @@ workflows:
           cp patch/ListeningReportView.swift coda/Sources/Coda/Features/Pages/ListeningReportView.swift
           cp patch/ArtistMotion.swift coda/Sources/Coda/Core/ArtistMotion.swift
           cp patch/NowPlayingMotionCover.swift coda/Sources/Coda/Features/Player/NowPlayingMotionCover.swift
-          cp patch/IOSMainWindow.swift coda/Sources/Coda/Features/IOSMainWindow.swift
-          cp patch/MainWindow.swift coda/Sources/Coda/Features/MainWindow.swift
-          cp patch/ShakeToRotate.swift coda/Sources/Coda/Features/Shared/ShakeToRotate.swift
       - name: Build unsigned iOS IPA
         script: |
           set -e

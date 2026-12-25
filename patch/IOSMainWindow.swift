@@ -794,6 +794,31 @@ private struct CoverRotationBackdrop: UIViewControllerRepresentable {
     }
 }
 
+/// Selection values for the iOS 26 system tab bar. `searchAction` is the
+/// fourth bar item: a plain tab (never `role: .search`, which iOS 26 splits
+/// into its own circle) whose selection is intercepted and turned into the
+/// 探索 tab, so it is never a page of its own.
+private enum NativeTab: Hashable {
+    case home, search, library, searchAction
+
+    init(_ tab: IOSTab) {
+        switch tab {
+        case .home: self = .home
+        case .search: self = .search
+        case .library: self = .library
+        }
+    }
+
+    var tab: IOSTab? {
+        switch self {
+        case .home: return .home
+        case .search: return .search
+        case .library: return .library
+        case .searchAction: return nil
+        }
+    }
+}
+
 public struct IOSMainWindow: View {
     @Environment(\.scenePhase) private var scenePhase
     // The root observes neither the player nor its chrome flags, so playback
@@ -837,12 +862,15 @@ public struct IOSMainWindow: View {
     /// The iOS 26 TabView's own selection. A plain `@State` binding, like the one 0.1.4
     /// gave it: with the computed `tabSelection` the Now Playing zoom lost the mini
     /// player as its source (see `iOS26TabInterface`).
-    @State private var nativeTab: IOSTab = .home
+    @State private var nativeTab: NativeTab = .home
+    /// One-shot request for the 探索 page to scroll to its top and focus its
+    /// search field. Set only by the bottom bar's 搜索 action; the page
+    /// consumes it, so returning or switching tabs never replays the keyboard.
+    @State private var searchFocusRequested = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var showLogin = false
     @State private var homePath: [Destination] = []
-    @State private var explorePath: [Destination] = []
     @State private var searchPath: [Destination] = []
     @State private var libraryPath: [Destination] = []
     @State private var iPadPath: [Destination] = []
@@ -871,12 +899,12 @@ public struct IOSMainWindow: View {
             .environmentObject(player)
             .environmentObject(account)
         .onChange(of: account.sessionRevision) { _ in
-            homePath = []; explorePath = []; searchPath = []; libraryPath = []; iPadPath = []
+            homePath = []; searchPath = []; libraryPath = []; iPadPath = []
         }
             .environmentObject(settings)
             .environmentObject(toasts)
             .environmentObject(artworkStore)
-            .tint(.blue)
+            .tint(Theme.accent)
             .preferredColorScheme(settings.appearance.colorScheme)
             // `.preferredColorScheme(nil)` does not reliably hand a fixed theme
             // back to the system; set the windows' own style too.
@@ -969,7 +997,7 @@ public struct IOSMainWindow: View {
                     .environmentObject(settings)
                     .environmentObject(toasts)
                     .environmentObject(artworkStore)
-                    .tint(.blue)
+                    .tint(Theme.accent)
                     .preferredColorScheme(settings.appearance.colorScheme)
                     .environment(\.openLogin, loginRouter.action { showLogin = true })
                     .environment(\.openDestination, destinationRouter.action(openDestination))
@@ -1096,7 +1124,7 @@ public struct IOSMainWindow: View {
     @available(iOS 26.0, *)
     private var iOS26TabInterface: some View {
         iOS26TabView
-            .tabBarMinimizeBehavior(.onScrollDown)
+            .tabBarMinimizeBehavior(.never)
             // Turned, the tab bar gives way to `LandscapeChromeBar`. Neither is done with
             // modifiers on the tabs themselves (`.toolbar(_:for: .tabBar)`,
             // `.safeAreaInset`): with those in place the bar's bottom accessory stopped
@@ -1109,14 +1137,18 @@ public struct IOSMainWindow: View {
     @available(iOS 26.0, *)
     private var iOS26TabView: some View {
         TabView(selection: $nativeTab) {
-            Tab("主页", systemImage: "house.fill", value: .home) {
+            Tab("推荐", systemImage: "house", value: NativeTab.home) {
                 tabStack(.home) { HomeView() }
             }
-            // 探索 content unchanged: SearchView with the 精选 shelves.
-            Tab("探索", systemImage: "safari.fill", value: .explore) {
-                tabStack(.explore) { SearchView(query: "").id(account.sessionRevision) }
+            // A regular tab: the search field lives in the page, not the bar,
+            // and the 精选 playlist shelves sit under it.
+            Tab("探索", systemImage: "safari", value: NativeTab.search) {
+                tabStack(.search) {
+                    SearchView(query: "", focusRequested: $searchFocusRequested)
+                        .id(account.sessionRevision)
+                }
             }
-            Tab(value: .library) {
+            Tab(value: NativeTab.library) {
                 tabStack(.library) { LibraryView(showLogin: $showLogin) }
             } label: {
                 Label {
@@ -1125,22 +1157,26 @@ public struct IOSMainWindow: View {
                     Image(uiImage: LibraryStackIcon.tabBarImage)
                 }
             }
-            // Search role: on scroll down the bar minimizes to the current
-            // tab circle + mini player accessory + search circle (Apple
-            // Music style); scrolling up restores the full bar.
-            Tab(value: .search, role: .search) {
-                tabStack(.search) { SearchView(query: "", showsExploreShelves: false).id(account.sessionRevision) }
-            } label: {
-                Label("搜索", systemImage: "magnifyingglass")
+            // 搜索 is an action, not a page: a plain tab in the same capsule
+            // (no `role: .search`, so iOS 26 does not split it into its own
+            // circle; minimize stays `.never`, so scrolling never splits the
+            // bar either). Its selection is intercepted below and turned
+            // into 探索; the content is never meant to be seen.
+            Tab("搜索", systemImage: "magnifyingglass", value: NativeTab.searchAction) {
+                Color.clear
             }
         }
         // A tap on the bar goes through `tabSelection`, so it still pushes the pages;
         // changes made from code (the landscape bar, Cover Flow) are mirrored back.
         .onChange(of: nativeTab) { tab in
-            if tab != selectedTab { tabSelection.wrappedValue = tab }
+            if tab == .searchAction {
+                openSearchField()
+            } else if let tab = tab.tab, tab != selectedTab {
+                tabSelection.wrappedValue = tab
+            }
         }
         .onChange(of: selectedTab) { tab in
-            if nativeTab != tab { nativeTab = tab }
+            if nativeTab != NativeTab(tab) { nativeTab = NativeTab(tab) }
         }
     }
     #endif
@@ -1152,8 +1188,12 @@ public struct IOSMainWindow: View {
                 let width = proxy.size.width + proxy.safeAreaInsets.leading + proxy.safeAreaInsets.trailing
                 ZStack {
                     page(.home, width: width) { tabStack(.home) { HomeView() } }
-                    page(.explore, width: width) { tabStack(.explore) { SearchView(query: "").id(account.sessionRevision) } }
-                    page(.search, width: width) { tabStack(.search) { SearchView(query: "", showsExploreShelves: false).id(account.sessionRevision) } }
+                    page(.search, width: width) {
+                        tabStack(.search) {
+                            SearchView(query: "", focusRequested: $searchFocusRequested)
+                                .id(account.sessionRevision)
+                        }
+                    }
                     page(.library, width: width) { tabStack(.library) { LibraryView(showLogin: $showLogin) } }
                 }
             }
@@ -1161,7 +1201,8 @@ public struct IOSMainWindow: View {
             .onChange(of: selectedTab) { pagerTab = $0 }
 
             if !isPhoneLandscape {
-                GlassTabBar(items: IOSTab.barItems, selection: tabSelection, onReselect: popToRoot)
+                GlassTabBar(items: IOSTab.phoneBarItems, selection: tabSelection,
+                            onReselect: popToRoot, onSearchAction: openSearchField)
                     .frame(height: Theme.Layout.FloatingChrome.tabBarHeight)
                     .padding(.horizontal, Theme.Layout.FloatingChrome.horizontalMargin)
                     .padding(.bottom, Theme.Layout.FloatingChrome.bottomMargin)
@@ -1314,10 +1355,25 @@ public struct IOSMainWindow: View {
         }
     }
 
+    /// The bottom bar's 搜索 action: go to 探索 (popping its stack to the
+    /// root), then ask the page once to scroll to the top and focus its
+    /// search field. Also fires when 探索 is already selected, because the
+    /// action never becomes the selection itself. The short delay lets the
+    /// page push/pop settle so the field is visible when it takes focus;
+    /// leaving 探索 in the meantime cancels the request.
+    private func openSearchField() {
+        popToRoot(.search)
+        if selectedTab != .search { tabSelection.wrappedValue = .search }
+        if nativeTab != .search { nativeTab = .search }
+        DispatchQueue.main.asyncAfter(deadline: .now() + AppAnimation.PageSlide.duration) {
+            guard selectedTab == .search else { return }
+            searchFocusRequested = true
+        }
+    }
+
     private func popToRoot(_ tab: IOSTab) {
         switch tab {
         case .home: homePath = []
-        case .explore: explorePath = []
         case .search: searchPath = []
         case .library: libraryPath = []
         }
@@ -1374,7 +1430,6 @@ public struct IOSMainWindow: View {
     private func binding(for tab: IOSTab) -> Binding<[Destination]> {
         switch tab {
         case .home: return $homePath
-        case .explore: return $explorePath
         case .search: return $searchPath
         case .library: return $libraryPath
         }

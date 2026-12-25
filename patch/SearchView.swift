@@ -49,7 +49,7 @@ final class SearchViewModel: ObservableObject {
     private var generation = UUID()
     @Published var errorMessage: String?
     var query: String
-    @Published var tab: Tab = .songs
+    @Published var tab: Tab = .all
     @Published var songs: [Track] = []
     @Published var artists: [ArtistSummary] = []
     @Published var albums: [AlbumSummary] = []
@@ -332,19 +332,13 @@ struct SearchView: View {
     @EnvironmentObject private var account: AccountStore
     @State private var searchText: String = ""
     @State private var searchKeywords: [String] = []
-    @State private var searchHistory: [String] = UserDefaults.standard.stringArray(forKey: "searchHistory") ?? []
     @FocusState private var searchFocused: Bool
     @Binding private var focusRequested: Bool
-    /// Explore tab shows the 精选 shelves; the search tab must not, or two
-    /// copies of the shelves race the shared category models and the
-    /// playlist shelves settle empty （暂无歌单）.
-    private let showsExploreShelves: Bool
     #if os(iOS)
     @Environment(\.iPadChrome) private var iPadChrome
     #endif
 
-    init(query: String, focusRequested: Binding<Bool> = .constant(false), showsExploreShelves: Bool = true) {
-        self.showsExploreShelves = showsExploreShelves
+    init(query: String, focusRequested: Binding<Bool> = .constant(false)) {
         _focusRequested = focusRequested
         _session = StateObject(wrappedValue: SearchSession(query: query))
         _searchText = State(initialValue: query)
@@ -353,7 +347,6 @@ struct SearchView: View {
     var body: some View {
         searchPage
         .onSubmit(of: .search) {
-            recordHistory(searchText)
             session.setQuery(searchText)
             #if os(iOS)
             if UIDevice.current.userInterfaceIdiom == .pad, iPadChrome == .legacy {
@@ -365,29 +358,19 @@ struct SearchView: View {
             session.setQuery(newValue)
         }
         .appTabRootNavigationTitle(searchText.isEmpty
-                                ? String(localized: showsExploreShelves ? "探索" : "搜索")
+                                ? String(localized: "探索")
                                 : String(localized: "搜索：\(searchText)"))
         .onChange(of: mode.searchProviders) { session.platformsChanged(to: $0) }
         .task(id: "\(MusicProviderContext.shared.current.rawValue):keywords:\(searchText)") {
-            // Explore shows shelves, not the hot list; running this there
-            // competed with the shelves for the same plugin runtime and
-            // their playlist requests came back empty.
-            guard !showsExploreShelves else { return }
             searchKeywords = []
             let provider = MusicProviderContext.shared.current
             let keyword = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard provider.supports(.searchSuggestions) else { return }
             do {
                 try await Task.sleep(for: .milliseconds(250))
-                var items = try await SearchKeywords.load(provider: provider, keyword: keyword, limit: 10)
-                // Empty field: the plugin answers with the single default
-                // keyword (/search/defaultkeyword/get), so the hot list
-                // showed one row. Fill it from real chart/artist data.
-                if keyword.isEmpty, items.count < 10 {
-                    items += await Self.hotFallbackKeywords(excluding: items)
-                }
+                let items = try await SearchKeywords.load(provider: provider, keyword: keyword)
                 guard !Task.isCancelled, keyword == searchText.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
-                searchKeywords = Array(SearchKeywords.unique(items, excluding: keyword, limit: 10))
+                searchKeywords = Array(items.filter { $0 != keyword }.prefix(8))
             } catch { }
         }
     }
@@ -461,19 +444,6 @@ struct SearchView: View {
         .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("iPadSearchBar")
-        .task(id: focusRequested) {
-            guard focusRequested else { return }
-            // Only a sidebar click requests focus. Consume it once the field is
-            // visible so returning from a pushed destination cannot replay it.
-            await Task.yield()
-            guard !Task.isCancelled, focusRequested else { return }
-            focusRequested = false
-            #if os(macOS)
-            // On iPad, opening Explore must not raise the keyboard; the field
-            // focuses only when tapped.
-            searchFocused = true
-            #endif
-        }
         .onDisappear { searchFocused = false }
     }
 
@@ -483,11 +453,13 @@ struct SearchView: View {
     }
 
     private var mixedResults: some View {
+        ScrollViewReader { scrollProxy in
         ScenePreservingScrollView {
             VStack(alignment: .leading, spacing: Theme.Spacing.section) {
                 #if os(iOS)
                 AppTabRootTitleHeader(pageGapBelow: Theme.Spacing.section + 8)
-                if !showsExploreShelves, (UIDevice.current.userInterfaceIdiom == .pad || phoneLayout.isEnabled) {
+                    .id(Self.pageTopID)
+                if UIDevice.current.userInterfaceIdiom == .pad || phoneLayout.isEnabled {
                     inlineSearchField
                         .padding(.horizontal, phoneLayout.contentInset)
                         .pageHeaderTopPadding(8)
@@ -501,11 +473,7 @@ struct SearchView: View {
                         .aboveHorizontalScroller()
                 }
                 #endif
-                if !showsExploreShelves, searchText.trimmingCharacters(in: .whitespaces).isEmpty {
-                    searchHomeSections
-                }
-                if !showsExploreShelves, !searchText.trimmingCharacters(in: .whitespaces).isEmpty,
-                   MusicProviderContext.shared.current.supports(.searchSuggestions) {
+                if MusicProviderContext.shared.current.supports(.searchSuggestions) {
                     keywordChips
                         .accessibilityElement(children: .contain)
                         .accessibilityIdentifier("searchKeywordChips")
@@ -523,7 +491,7 @@ struct SearchView: View {
                                           source: resultsSource(aggregating: aggregating))
                             .id(aggregating ? session.scope.title : "")
                             .contentCrossfade(on: session.scope)
-                    } else if showsExploreShelves {
+                    } else {
                         // 探索 has no separate 精选 page in any layout: browse here.
                         ExploreShelves()
                     }
@@ -544,7 +512,41 @@ struct SearchView: View {
         #if os(iOS)
         .scrollDismissesKeyboard(.interactively)
         #endif
+        // One-shot focus request from an explicit search action (the Mac
+        // sidebar, the iPhone bottom bar's 搜索 button). Consumed here, in
+        // order — scroll to the top first on iPhone, then focus — so
+        // returning from a pushed page or switching tabs cannot replay the
+        // keyboard, and merely opening 探索 (which never sets it) does not
+        // raise one. iPad keeps its scroll position and does not focus.
+        .task(id: focusRequested) {
+            guard focusRequested else { return }
+            await Task.yield()
+            guard !Task.isCancelled, focusRequested else { return }
+            #if os(iOS)
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                withAnimation(.easeOut(duration: 0.3)) {
+                    scrollProxy.scrollTo(Self.pageTopID, anchor: .top)
+                }
+                try? await Task.sleep(for: .milliseconds(350))
+                guard !Task.isCancelled, focusRequested else { return }
+            }
+            #else
+            _ = scrollProxy
+            _ = Self.pageTopID
+            #endif
+            focusRequested = false
+            #if os(macOS)
+            searchFocused = true
+            #elseif os(iOS)
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                searchFocused = true
+            }
+            #endif
+        }
+        }
     }
+
+    private static let pageTopID = "searchPageTop"
 
     /// Shared scrolling gives the row room for a finger's contact radius on
     /// iPadOS 16; the minimum width and spacing keep one finger contact from
@@ -571,117 +573,6 @@ struct SearchView: View {
         .animation(.easeOut(duration: 0.2), value: searchKeywords)
     }
 
-    private func recordHistory(_ keyword: String) {
-        let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        searchHistory.removeAll { $0 == trimmed }
-        searchHistory.insert(trimmed, at: 0)
-        searchHistory = Array(searchHistory.prefix(20))
-        UserDefaults.standard.set(searchHistory, forKey: "searchHistory")
-    }
-
-    private var searchHomeSections: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.section) {
-            if !searchHistory.isEmpty {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Text("最近搜索").font(.headline)
-                        Spacer()
-                        Button("清除") {
-                            searchHistory = []
-                            UserDefaults.standard.removeObject(forKey: "searchHistory")
-                        }
-                        .font(.subheadline)
-                        .foregroundStyle(.blue)
-                    }
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 10, alignment: .leading)], alignment: .leading, spacing: 10) {
-                        ForEach(searchHistory, id: \.self) { keyword in
-                            HStack(spacing: 4) {
-                                Button { applyKeyword(keyword) } label: {
-                                    HStack(spacing: 5) {
-                                        Text(keyword).lineLimit(1)
-                                        Image(systemName: "clock").font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                                Button {
-                                    searchHistory.removeAll { $0 == keyword }
-                                    UserDefaults.standard.set(searchHistory, forKey: "searchHistory")
-                                } label: {
-                                    Image(systemName: "xmark").font(.caption2)
-                                        .frame(width: 28, height: 28)
-                                        .contentShape(Rectangle())
-                                }
-                                .accessibilityLabel("删除\(keyword)")
-                            }
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: 36)
-                            .background(.primary.opacity(0.06), in: Capsule())
-                        }
-                    }
-                }
-            }
-            if !searchKeywords.isEmpty {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 5) {
-                        Text("热搜").font(.headline)
-                        Image(systemName: "flame.fill")
-                            .font(.subheadline)
-                            .foregroundStyle(.orange)
-                    }
-                    ForEach(Array(searchKeywords.enumerated()), id: \.element) { index, keyword in
-                        Button { applyKeyword(keyword) } label: {
-                            HStack(spacing: 12) {
-                                Text("\(index + 1)")
-                                    .font(.headline)
-                                    .foregroundStyle(index < 3 ? Color.orange : .secondary)
-                                    .frame(width: 24)
-                                Text(keyword).foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                Spacer()
-                                hotTrendBadge(index: index)
-                            }
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        if index < searchKeywords.count - 1 {
-                            Divider().padding(.leading, 36)
-                        }
-                    }
-                }
-            }
-        }
-        .padding(.horizontal, Theme.Layout.contentInset)
-    }
-
-    /// Rank movement placeholder in the mockup's style; the platform does
-    /// not report real movement, so this is decorative only.
-    @ViewBuilder
-    private func hotTrendBadge(index: Int) -> some View {
-        if index == 0 {
-            HStack(spacing: 3) {
-                Image(systemName: "flame.fill")
-                Text("热")
-            }
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.orange)
-        } else {
-            // Deterministic placeholder pattern: up, up, down, flat, ...
-            let moves = [3, 1, 2, -1, 5, 0, 2, -3, 0]
-            let move = moves[(index - 1) % moves.count]
-            HStack(spacing: 3) {
-                Image(systemName: move > 0 ? "arrowtriangle.up.fill"
-                      : move < 0 ? "arrowtriangle.down.fill" : "minus")
-                    .font(.caption2)
-                if move != 0 { Text("\(abs(move))") }
-            }
-            .font(.caption)
-            .foregroundStyle(move > 0 ? Color.red : .secondary)
-        }
-    }
-
     private func resultsSource(aggregating: Bool) -> SearchKindRoute.Source {
         guard aggregating else { return .current }
         if case .platform(let provider) = session.scope { return .platform(provider) }
@@ -691,27 +582,9 @@ struct SearchView: View {
     /// End text input before replacing the query: an active iPad input
     /// session can otherwise keep its own text and swallow the chip tap.
     private func applyKeyword(_ keyword: String) {
-        recordHistory(keyword)
         searchFocused = false
         searchText = keyword
         session.setQuery(keyword)
-    }
-
-    /// Real hot words to fill the list when the platform only returns its
-    /// default keyword: the hot chart's leading songs, then top artists.
-    private static func hotFallbackKeywords(excluding existing: [String]) async -> [String] {
-        var words: [String] = []
-        if let charts = try? await MusicLibrary.toplists(),
-           let hot = charts.first(where: { $0.name.contains("热歌") }) ?? charts.first,
-           let preview = try? await MusicLibrary.toplistPreviewTracks(id: hot.id) {
-            words += preview.tracks.map(\.name)
-        }
-        if words.count < 10, let artists = try? await MusicLibrary.topArtists(limit: 20) {
-            words += artists.map(\.name)
-        }
-        // Filter before truncating, or overlaps with the existing words
-        // leave the hot list short of ten.
-        return SearchKeywords.unique(words.filter { !existing.contains($0) }, excluding: "", limit: 10)
     }
 
     private var scopePicker: some View {
@@ -733,8 +606,8 @@ private struct SearchTabPicker: View {
 
     var body: some View {
         Picker("", selection: $model.tab) {
-            ForEach(SearchViewModel.Tab.allCases.filter { $0 != .all && SearchViewModel.supports($0, provider: MusicProviderContext.shared.current) }) { tab in
-                Text(tab == .songs ? "歌曲" : tab.rawValue).tag(tab)
+            ForEach(SearchViewModel.Tab.allCases.filter { SearchViewModel.supports($0, provider: MusicProviderContext.shared.current) }) { tab in
+                Text(LocalizedStringKey(tab.rawValue)).tag(tab)
             }
         }
         .pickerStyle(.segmented)

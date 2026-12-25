@@ -2,16 +2,23 @@ import QuartzCore
 import SwiftUI
 
 enum IOSTab: Hashable {
-    case home, explore, library, search
+    case home, search, library
 }
 
 extension IOSTab {
     /// Bottom navigation order shared by iPhone and compact windows.
     static let barItems: [GlassTabBar.Item] = [
-        .init(tab: .home, title: "主页", icon: "house.fill"),
-        .init(tab: .explore, title: "探索", icon: "safari.fill"),
+        .init(tab: .home, title: "推荐", icon: "house"),
+        .init(tab: .search, title: "探索", icon: "safari"),
         .init(tab: .library, title: "音乐库", icon: NavigationSymbol.library),
-        .init(tab: .search, title: "搜索", icon: "magnifyingglass"),
+    ]
+
+    /// iPhone portrait bar: the three tabs plus a search action in the same
+    /// capsule. The action is not a page; it points at the 探索 tab and asks
+    /// its page to scroll to the top and focus the search field. Compact
+    /// iPad/macOS windows keep the three-item `barItems` above.
+    static let phoneBarItems: [GlassTabBar.Item] = barItems + [
+        .init(tab: .search, title: "搜索", icon: "magnifyingglass", isSearchAction: true),
     ]
 }
 
@@ -71,12 +78,16 @@ struct GlassTabBar: View {
         let tab: IOSTab
         let title: LocalizedStringKey
         let icon: String
-        var id: IOSTab { tab }
+        /// A search action rather than a tab: tapping it runs
+        /// `onSearchAction` and never becomes the selection.
+        var isSearchAction = false
+        var id: String { isSearchAction ? "searchAction" : "\(tab)" }
     }
 
     let items: [Item]
     @Binding var selection: IOSTab
     var onReselect: (IOSTab) -> Void = { _ in }
+    var onSearchAction: () -> Void = {}
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -94,7 +105,7 @@ struct GlassTabBar: View {
         GeometryReader { geo in
             let count = max(items.count, 1)
             let cellW = max(geo.size.width, 1) / CGFloat(count)
-            let selectedIndex = items.firstIndex { $0.tab == selection } ?? 0
+            let selectedIndex = items.firstIndex { $0.tab == selection && !$0.isSearchAction } ?? 0
             let restX = cellW * (CGFloat(selectedIndex) + 0.5)
             let pillX = isDragging
                 ? min(max(dragX ?? restX, cellW / 2), geo.size.width - cellW / 2)
@@ -107,13 +118,14 @@ struct GlassTabBar: View {
 
                 ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                     Button {
-                        if selection == item.tab { onReselect(item.tab) }
+                        if item.isSearchAction { onSearchAction() }
+                        else if selection == item.tab { onReselect(item.tab) }
                         else { withAnimation(settle) { selection = item.tab } }
                     } label: {
                         itemLabel(item)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityAddTraits(selection == item.tab ? .isSelected : [])
+                    .accessibilityAddTraits(selection == item.tab && !item.isSearchAction ? .isSelected : [])
                     .frame(width: cellW, height: contentHeight)
                     .position(x: cellW * (CGFloat(index) + 0.5), y: contentHeight / 2)
                 }
@@ -128,7 +140,8 @@ struct GlassTabBar: View {
     }
 
     private func itemLabel(_ item: GlassTabBar.Item) -> some View {
-        TabBarItemLabel(title: Text(item.title), icon: item.icon, isSelected: selection == item.tab)
+        TabBarItemLabel(title: Text(item.title), icon: item.icon,
+                        isSelected: selection == item.tab && !item.isSearchAction)
     }
 
     private var selectionPill: some View { TabSelectionPill() }
@@ -192,7 +205,7 @@ struct TabBarItemLabel: View {
             }
         }
         .foregroundStyle(isSelected
-                         ? AnyShapeStyle(Color.blue)
+                         ? AnyShapeStyle(Theme.accent)
                          : AnyShapeStyle(Color.primary.opacity(0.8)))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
@@ -326,8 +339,7 @@ struct IOSMiniPlayerBar: View {
                 suppressTapUntil: suppressTapUntil,
                 tint: ink ?? PlayerControlAppearance.barTint,
                 drawsBackground: presentation.drawsBackground,
-                spacing: presentation.isInline ? 8 : 10,
-                showsNext: !presentation.isInline)
+                spacing: presentation.isInline ? 8 : 10)
             .equatable()
         }
         .padding(.horizontal, presentation.isInline ? 8 : 12)
@@ -662,7 +674,6 @@ private struct MiniPlayerControls: View, Equatable {
     let tint: Color
     let drawsBackground: Bool
     let spacing: CGFloat
-    var showsNext: Bool = true
 
     @EnvironmentObject private var player: PlayerService
 
@@ -678,7 +689,6 @@ private struct MiniPlayerControls: View, Equatable {
             && lhs.tint == rhs.tint
             && lhs.drawsBackground == rhs.drawsBackground
             && lhs.spacing == rhs.spacing
-            && lhs.showsNext == rhs.showsNext
     }
 
     private var tapSuppressed: Bool { Date() < suppressTapUntil }
@@ -690,12 +700,10 @@ private struct MiniPlayerControls: View, Equatable {
                                   height: 44, action: { guard !tapSuppressed else { return }; player.togglePlayPause() })
                 .padding(-4)
 
-            if showsNext {
             PlayerTransportButton(icon: "forward.fill", label: "下一首", size: 20,
                                   width: 44, tint: tint, height: 44, action: { guard !tapSuppressed else { return }; player.next() })
                 .padding(-4)
                 .transition(drawsBackground ? .identity : .opacity)
-            }
         }
     }
 }
@@ -710,9 +718,8 @@ enum LandscapeShortcut: Hashable {
 
     var icon: String {
         switch self {
-        case .tab(.home): return "house.fill"
-        case .tab(.explore): return "safari.fill"
-        case .tab(.search): return "magnifyingglass"
+        case .tab(.home): return "house"
+        case .tab(.search): return "safari"
         case .tab(.library): return NavigationSymbol.library
         case .library(.cloud): return "icloud"
         case .library(.recents): return "clock"
@@ -723,9 +730,8 @@ enum LandscapeShortcut: Hashable {
 
     var title: String {
         switch self {
-        case .tab(.home): return String(localized: "主页")
-        case .tab(.explore): return String(localized: "探索")
-        case .tab(.search): return String(localized: "搜索")
+        case .tab(.home): return String(localized: "推荐")
+        case .tab(.search): return String(localized: "探索")
         case .tab(.library): return String(localized: "音乐库")
         case .library(.cloud): return String(localized: "云盘")
         case .library(.recents): return String(localized: "最近")

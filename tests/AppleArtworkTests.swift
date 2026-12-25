@@ -82,23 +82,6 @@ struct AppleArtworkTests {
         #expect(AppleArtworkResolver.artistMotionVideoURL(inPage: still, artistID: 201549024) == nil)
     }
 
-    @Test func artistMotionDeepSearchesWholePage() {
-        // Device variant (BIGBANG): header fields null in the fixed
-        // spot, video elsewhere in the embedded data. Deep search
-        // must find it instead of caching "no video"; a page for a
-        // different artist must not lend its video.
-        let page = """
-        <html><script id="serialized-server-data">[{"data":{"sections":[{"items":[
-        {"contentDescriptor":{"kind":"artist","identifiers":{"storeAdamID":"318754656"}},
-         "videoArtwork":null,"wideVideoArtwork":null}
-        ]},{"items":[{"motionArtistSquare1x1":{"previewFrame":{"url":"https://is1-ssl.mzstatic.com/x.png"},
-         "video":"https:\/\/mvod.itunes.apple.com\/bigbang.m3u8"}}]}]}}]</script></html>
-        """
-        #expect(AppleArtworkResolver.artistMotionVideoURL(inPage: page, artistID: 318754656)
-            == "https://mvod.itunes.apple.com/bigbang.m3u8")
-        #expect(AppleArtworkResolver.artistMotionVideoURL(inPage: page, artistID: 657630070) == nil)
-    }
-
     @Test func artistMotionAcceptsNumericIDAndRenamedCrop() {
         // storeAdamID as a number and a crop name Apple has not used
         // before must still parse, not read as "no video".

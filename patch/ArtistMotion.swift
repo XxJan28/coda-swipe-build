@@ -47,18 +47,12 @@ final class ArtistMotionStore {
     }
 
     private static func index(in directory: URL) -> URL {
-        // v4: v3 still collected wrong "no video" verdicts on
-        // device (BIGBANG negative-cached while Apple carries
-        // its video) because the fixed header path missed the
-        // field on the page variant the device received. The
-        // deep search + other storefronts now decide, so old
-        // verdicts must not suppress the header; start clean.
         // v3: v2 could still hold wrong "no video" verdicts from
         // builds where playback never actually started (every
         // artist looked static on device, BIGBANG/EXO included,
         // though Apple carries their videos). Those verdicts must
         // not suppress the header; start clean.
-        directory.appendingPathComponent("index-v4.json")
+        directory.appendingPathComponent("index-v3.json")
     }
 
     static func key(name: String) -> String? {
@@ -124,13 +118,6 @@ final class ArtistMotionStore {
     private func load(name: String, aliases: [String], key: String) async throws -> URL? {
         let motion = try await AppleArtworkResolver.shared.artistMotion(name: name, aliases: aliases)
         guard let playlist = motion.playlist else {
-            // A video already on file is never deleted by a later
-            // lookup coming back empty (refresh / background
-            // update): only switching artists changes the video.
-            if let existing = entries[key], existing.file != nil || existing.playlist != nil {
-                RunLog.info(.playback, "动态歌手头图重查无结果，保留已有视频（\(name)）")
-                return cached(name: name)
-            }
             entries[key] = Entry(file: nil, playlist: nil, matched: motion.matched, checkedAt: now())
             save()
             RunLog.info(.playback, "动态歌手头图无视频（\(name)，matched=\(motion.matched)）")

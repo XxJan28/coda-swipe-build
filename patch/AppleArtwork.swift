@@ -97,25 +97,7 @@ actor AppleArtworkResolver {
                                                         session: session) else {
             return ArtistMotion(playlist: nil, matched: false)
         }
-        var video = Self.artistMotionVideoURL(inPage: page.html, artistID: page.id)
-        if video == nil {
-            // The page a device in one region receives can carry
-            // null videoArtwork for an artist another storefront
-            // serves a motion header for (BIGBANG read as "no
-            // video" on device while tw/hk/us/kr all carry
-            // motionArtistSquare1x1). Ask the other storefronts
-            // for the same catalog ID before believing "none";
-            // identity was already strictly matched above.
-            for storefront in ["hk", "us", "kr"] {
-                guard let html = try? await Self.fetchArtistPageHTML(
-                    id: page.id, storefront: storefront, session: session) else { continue }
-                video = Self.artistMotionVideoURL(inPage: html, artistID: page.id)
-                if video != nil {
-                    RunLog.info(.playback, "Apple 动态头图在 \(storefront) 区命中（歌手 \(page.id)）")
-                    break
-                }
-            }
-        }
+        let video = Self.artistMotionVideoURL(inPage: page.html, artistID: page.id)
         return ArtistMotion(playlist: video.flatMap(URL.init(string:)), matched: true)
     }
 
@@ -234,17 +216,12 @@ actor AppleArtworkResolver {
         }
         RunLog.info(.playback, "Apple 歌手匹配成功：\(name) → \(artist.artistName ?? "") (\(id))")
 
-        return (try await fetchArtistPageHTML(id: id, storefront: "tw", session: session), id)
-    }
-
-    private static func fetchArtistPageHTML(id: Int, storefront: String,
-                                            session: URLSession) async throws -> String {
-        let page = URL(string: "https://music.apple.com/\(storefront)/artist/\(id)")!
+        let page = URL(string: "https://music.apple.com/tw/artist/\(id)")!
         let (data, response) = try await session.data(from: page)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
             throw URLError(.badServerResponse)
         }
-        return String(decoding: data, as: UTF8.self)
+        return (String(decoding: data, as: UTF8.self), id)
     }
 
     /// The header item for this artist in the page's embedded data.
@@ -279,12 +256,7 @@ actor AppleArtworkResolver {
     /// The motion header playlist: square first (cropped to the
     /// portrait hero, like the square photo), wide only as fallback.
     static func artistMotionVideoURL(inPage html: String, artistID: Int) -> String? {
-        guard let item = artistHeaderItem(inPage: html, artistID: artistID) else {
-            // Header item not where it used to be: deep-search the
-            // whole page instead of reading it as "no video", but
-            // only when this artist's ID is on the page at all.
-            return deepMotionVideoURL(inPage: html, artistID: artistID)
-        }
+        guard let item = artistHeaderItem(inPage: html, artistID: artistID) else { return nil }
         typealias Object = [String: Any]
         let fields: [(String, [String])] = [
             ("videoArtwork", ["motionArtistSquare1x1"]),
@@ -304,38 +276,7 @@ actor AppleArtworkResolver {
                 }
             }
         }
-        // Fixed fields empty/null on this page variant: the video
-        // may sit elsewhere in the embedded data. Deep-search
-        // before declaring "no video" (that verdict is cached).
-        if let deep = deepMotionVideoURL(inPage: html, artistID: artistID) { return deep }
         RunLog.info(.playback, "Apple 动态头图无视频（歌手 \(artistID)）")
-        return nil
-    }
-
-    /// Whole-page search for a motionArtist* video, square first.
-    /// `motionArtist…` keys only exist on artist headers, so any
-    /// hit on this artist's own page is theirs; the ID check keeps
-    /// a wrong page from lending its video.
-    static func deepMotionVideoURL(inPage html: String, artistID: Int) -> String? {
-        guard html.contains("\"storeAdamID\":\"\(artistID)\"")
-                || html.contains("\"storeAdamID\":\(artistID)") else { return nil }
-        // Raw scan: survives any restructuring of the embedded
-        // JSON, escaped slashes included.
-        for crop in ["motionArtistSquare1x1", "motionArtistFullscreen16x9",
-                     "motionArtistWide16x9"] {
-            guard let cropRange = html.range(of: crop) else { continue }
-            let tail = html[cropRange.upperBound...]
-            guard let videoRange = tail.range(of: "\"video\":\""),
-                  tail.distance(from: tail.startIndex, to: videoRange.lowerBound) < 4_000,
-                  let end = tail[videoRange.upperBound...].firstIndex(of: "\"")
-            else { continue }
-            let url = String(tail[videoRange.upperBound..<end])
-                .replacingOccurrences(of: "\\/", with: "/")
-            if url.hasPrefix("https://"), url.contains(".m3u8") {
-                RunLog.info(.playback, "Apple 动态头图深搜命中 \(crop)（歌手 \(artistID)）")
-                return url
-            }
-        }
         return nil
     }
 
