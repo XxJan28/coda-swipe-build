@@ -891,8 +891,11 @@ public struct IOSMainWindow: View {
             }
             .task {
                 PerfSignpost.mark("启动", "首帧后就绪链开始")
-                await PerfSignpost.measure("启动", "下载恢复") { await DownloadManager.shared.start() }
-                await PerfSignpost.measure("启动", "账号bootstrap") { await account.bootstrap() }
+                // Download recovery and account bootstrap are independent;
+                // run them concurrently instead of queuing behind each other.
+                async let downloads: Void = PerfSignpost.measure("启动", "下载恢复") { await DownloadManager.shared.start() }
+                async let accountReady: Void = PerfSignpost.measure("启动", "账号bootstrap") { await account.bootstrap() }
+                _ = await (downloads, accountReady)
                 if settings.autoCheckUpdates {
                     IOSUpdater.shared.check(interactive: false)
                 }
