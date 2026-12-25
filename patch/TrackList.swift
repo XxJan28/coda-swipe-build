@@ -1093,6 +1093,7 @@ struct TrackListView: View {
             } else { row }
         }
         .onAppear {
+            if index == 0 { PerfSignpost.mark("歌单", "首行挂载 共\(tracks.count)首") }
             if index == tracks.count - 1 { onLastTrackAppear?() }
         }
         .overlay(alignment: .bottom) {

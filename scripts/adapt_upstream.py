@@ -101,7 +101,7 @@ adapt(
         ),
         (
             '                for key in targets {\n                    let cursor = states[key]?.next ?? .init()\n                    let fetch = fetch\n                    group.addTask { @MainActor in\n                        do { return (key, .success(try await fetch(key.source, cursor))) }\n                        catch { return (key, .failure(error)) }\n                    }\n                }',
-            '                for key in targets {\n                    let cursor = states[key]?.next ?? .init()\n                    let logFeed = "\\(key.source.provider.rawValue)|\\(key.source.feed.id)"\n                    let fetch = fetch\n                    group.addTask { @MainActor in\n                        do {\n                            let page = try await fetch(key.source, cursor)\n                            RunLog.info(.plugin, "探索歌单 feed=\\(logFeed) offset=\\(cursor.offset) 返回=\\(page.rawCount.map(String.init) ?? "?") 解析后=\\(page.playlists.count)")\n                            return (key, .success(page))\n                        } catch {\n                            RunLog.error(.plugin, "探索歌单失败 feed=\\(logFeed) offset=\\(cursor.offset) \\(error.localizedDescription)")\n                            return (key, .failure(error))\n                        }\n                    }\n                }',
+            '                for key in targets {\n                    let cursor = states[key]?.next ?? .init()\n                    let logFeed = "\\(key.source.provider.rawValue)|\\(key.source.feed.id)"\n                    let fetch = fetch\n                    group.addTask { @MainActor in\n                        do {\n                            let page = try await PerfSignpost.measure("探索", "货架fetch \(logFeed)") { try await fetch(key.source, cursor) }\n                            RunLog.info(.plugin, "探索歌单 feed=\\(logFeed) offset=\\(cursor.offset) 返回=\\(page.rawCount.map(String.init) ?? "?") 解析后=\\(page.playlists.count)")\n                            return (key, .success(page))\n                        } catch {\n                            RunLog.error(.plugin, "探索歌单失败 feed=\\(logFeed) offset=\\(cursor.offset) \\(error.localizedDescription)")\n                            return (key, .failure(error))\n                        }\n                    }\n                }',
         ),
     ],
 )
@@ -113,6 +113,17 @@ adapt(
         (
             'struct ExplorePage {\n    var playlists: [PlaylistSummary]\n    /// Nil after the last page.\n    var next: ExploreCursor?\n}',
             'struct ExplorePage {\n    var playlists: [PlaylistSummary]\n    /// Nil after the last page.\n    var next: ExploreCursor?\n    /// Items the plugin returned before parsing, for the run log.\n    var rawCount: Int? = nil\n}',
+        ),
+    ],
+)
+
+# Perf: shelf mount timing (baseline for lazy-mount work).
+adapt(
+    "coda/Sources/Coda/Features/Explore/ExploreShelves.swift",
+    [
+        (
+            '        .task(id: ExploreCategoryModel.refreshKey(of: category)) { await model.refresh(category) }',
+            '        .onAppear { PerfSignpost.mark("探索", "货架挂载 \\(category.title)") }\n        .task(id: ExploreCategoryModel.refreshKey(of: category)) { await model.refresh(category) }',
         ),
     ],
 )

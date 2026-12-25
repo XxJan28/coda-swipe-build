@@ -24,81 +24,7 @@ workflows:
           # iOS 27 tab model: new searchPage case, barOrder, and the system
           # segmented CompactSystemTabBar instead of the removed custom
           # GlassTabBar. Fails loudly if upstream text drifts.
-          python3 - <<'PYEOF'
-          import pathlib
-          p = pathlib.Path("coda/Sources/Coda/Features/MainWindow.swift")
-          s = p.read_text()
-          def rep(old, new):
-              global s
-              assert old in s, old
-              s = s.replace(old, new, 1)
-          rep("        case .library: return $libraryPath\n        }",
-              "        case .library: return $libraryPath\n        case .searchPage: return $searchPath\n        }")
-          rep("        case .library: libraryPath = []\n        }",
-              "        case .library: libraryPath = []\n        case .searchPage: searchPath = []\n        }")
-          rep("        case .library: .account\n        }",
-              "        case .library: .account\n        case .searchPage: .search\n        }")
-          rep("IOSTab.barItems.firstIndex { $0.tab == tab } ?? 0",
-              "IOSTab.barOrder.firstIndex(of: tab) ?? 0")
-          rep("GlassTabBar(items: IOSTab.barItems, selection: compactTabSelection, onReselect: popToRoot)",
-              "CompactSystemTabBar(selection: compactTabSelection, onReselect: popToRoot)")
-          rep("SearchView(query: \"\", focusRequested: searchFocusRequested)",
-              "SearchView(query: \"\", focusRequested: searchFocusRequested, showsExploreShelves: false)")
-          p.write_text(s)
-          print("MainWindow adapted")
-          p = pathlib.Path("coda/Sources/Coda/Features/Navigation.swift")
-          s = p.read_text()
-          assert "SearchView(query: query)" in s
-          s = s.replace("SearchView(query: query)",
-                        "SearchView(query: query, showsExploreShelves: false)", 1)
-          p.write_text(s)
-          print("Navigation adapted")
-          p = pathlib.Path("coda/Sources/Coda/Features/Explore/ExploreShelves.swift")
-          s = p.read_text()
-          def rep2(old, new):
-              global s
-              assert old in s, old
-              s = s.replace(old, new, 1)
-          rep2('Text(error).foregroundStyle(.secondary).lineLimit(2)',
-               'Text(error).foregroundStyle(.secondary).lineLimit(4)')
-          rep2('''} else if model.items.isEmpty, !model.isLoading, model.isSettled {
-                          Text("暂无歌单")
-                              .foregroundStyle(.secondary)
-                              .frame(maxWidth: .infinity, minHeight: 120)''',
-                       '''} else if model.items.isEmpty, !model.isLoading, model.isSettled {
-                          HStack(spacing: Theme.Spacing.control) {
-                              Text("暂无歌单").foregroundStyle(.secondary)
-                              Button("重试") { Task { await model.refresh(category, force: true) } }
-                                  .frame(minWidth: 44, minHeight: 44)
-                                  .contentShape(Rectangle())
-                          }
-                          .font(Theme.Typography.secondary)
-                          .frame(maxWidth: .infinity, minHeight: 120)''')
-          p.write_text(s)
-          print("ExploreShelves adapted")
-          p = pathlib.Path("coda/Sources/Coda/Features/Explore/AggregateExplore.swift")
-          s = p.read_text()
-          def rep3(old, new):
-              global s
-              assert old in s, old
-              s = s.replace(old, new, 1)
-          rep3('            gate.finish(ticket, success: failed.isEmpty)',
-               '            gate.finish(ticket, success: failed.isEmpty && !items.isEmpty)')
-          rep3('                for key in targets {\n                    let cursor = states[key]?.next ?? .init()\n                    let fetch = fetch\n                    group.addTask { @MainActor in\n                        do { return (key, .success(try await fetch(key.source, cursor))) }\n                        catch { return (key, .failure(error)) }\n                    }\n                }',
-               '                for key in targets {\n                    let cursor = states[key]?.next ?? .init()\n                    let logFeed = "\\(key.source.provider.rawValue)|\\(key.source.feed.id)"\n                    let fetch = fetch\n                    group.addTask { @MainActor in\n                        do {\n                            let page = try await fetch(key.source, cursor)\n                            RunLog.info(.plugin, "探索歌单 feed=\\(logFeed) offset=\\(cursor.offset) 返回=\\(page.rawCount.map(String.init) ?? "?") 解析后=\\(page.playlists.count)")\n                            return (key, .success(page))\n                        } catch {\n                            RunLog.error(.plugin, "探索歌单失败 feed=\\(logFeed) offset=\\(cursor.offset) \\(error.localizedDescription)")\n                            return (key, .failure(error))\n                        }\n                    }\n                }')
-          p.write_text(s)
-          print("AggregateExplore.swift adapted")
-          p = pathlib.Path("coda/Sources/Coda/Core/API/Shared/Platform/Models/ExploreModels.swift")
-          s = p.read_text()
-          def rep4(old, new):
-              global s
-              assert old in s, old
-              s = s.replace(old, new, 1)
-          rep4('struct ExplorePage {\n    var playlists: [PlaylistSummary]\n    /// Nil after the last page.\n    var next: ExploreCursor?\n}',
-               'struct ExplorePage {\n    var playlists: [PlaylistSummary]\n    /// Nil after the last page.\n    var next: ExploreCursor?\n    /// Items the plugin returned before parsing, for the run log.\n    var rawCount: Int? = nil\n}')
-          p.write_text(s)
-          print("ExploreModels.swift adapted")
-          PYEOF
+          python3 scripts/adapt_upstream.py
           cp patch/GlassTabBar.swift coda/Sources/Coda/Features/GlassTabBar.swift
           cp patch/IOSMainWindow.swift coda/Sources/Coda/Features/IOSMainWindow.swift
           cp patch/QueuePrefetcher.swift coda/Sources/Coda/Core/Player/QueuePrefetcher.swift
@@ -131,6 +57,7 @@ workflows:
           cp patch/PluginManager.swift coda/Sources/Coda/Core/Plugins/PluginManager.swift
           cp patch/AppleMusicLyricsColumn.swift coda/Sources/Coda/Features/Player/AppleMusicLyricsColumn.swift
           cp patch/KaraokeLyricLine.swift coda/Sources/Coda/Features/Player/KaraokeLyricLine.swift
+          cp patch/PerfSignpost.swift coda/Sources/Coda/Core/Storage/PerfSignpost.swift
           cp patch/ImageCache.swift coda/Sources/Coda/Core/Storage/ImageCache.swift
           cp patch/ArtworkPalette.swift coda/Sources/Coda/DesignSystem/ArtworkPalette.swift
           cp patch/NowPlayingArtworkStore.swift coda/Sources/Coda/Features/Shared/NowPlayingArtworkStore.swift

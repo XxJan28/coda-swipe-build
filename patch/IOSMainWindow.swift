@@ -890,11 +890,13 @@ public struct IOSMainWindow: View {
                 _ = await ArtworkFlowRenderer.prepared()
             }
             .task {
-                await DownloadManager.shared.start()
-                await account.bootstrap()
+                PerfSignpost.mark("启动", "首帧后就绪链开始")
+                await PerfSignpost.measure("启动", "下载恢复") { await DownloadManager.shared.start() }
+                await PerfSignpost.measure("启动", "账号bootstrap") { await account.bootstrap() }
                 if settings.autoCheckUpdates {
                     IOSUpdater.shared.check(interactive: false)
                 }
+                PerfSignpost.mark("启动", "就绪链完成")
             }
             .task(id: needsSharedArtwork) {
                 artworkStore.setArtworkNeeded(needsSharedArtwork)

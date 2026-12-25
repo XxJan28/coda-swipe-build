@@ -540,6 +540,7 @@ struct SearchView: View {
             focusRequested = false
             #if os(macOS)
             searchFocused = true
+            PerfSignpost.mark("搜索", "聚焦置位")
             #elseif os(iOS)
             if UIDevice.current.userInterfaceIdiom == .phone {
                 searchFocused = true

@@ -403,6 +403,7 @@ struct NowPlayingView: View {
             // Rotation swaps the layout subtree; keep the remembered collapse
             // state and only restart the idle timer. Artwork mode always shows them.
             .onAppear {
+                PerfSignpost.mark("播放页", "打开")
                 if showsArtwork { registerPortraitControlsActivity() } else { restartPortraitControlsIdleTimer() }
             }
             .onChange(of: player.showNowPlaying) { shown in
