@@ -286,7 +286,7 @@ final class PlayerService: ObservableObject {
             }
         }
     }
-    /// Reported by the lyrics column; the 33ms clock and cursor sync only
+    /// P2-8. Reported by the lyrics column; the 33ms clock and cursor sync only
     /// run while lyrics are actually on screen, not on the artwork page.
     private var lyricsColumnVisible = false
     func setLyricsColumnVisible(_ visible: Bool) {
