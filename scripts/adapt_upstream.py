@@ -11,7 +11,10 @@ def adapt(path: str, pairs: list[tuple[str, str]]) -> None:
     p = pathlib.Path(path)
     s = p.read_text()
     for old, new in pairs:
-        assert old in s, f"{path}: not found: {old}"
+        if old not in s:
+            # Hard failure: a patch that does not apply must fail the
+            # build, never silently skip (assert can be stripped by -O).
+            raise SystemExit(f"adapt failed, {path}: not found: {old}")
         s = s.replace(old, new, 1)
     p.write_text(s)
     print(f"adapted {path}")
@@ -117,13 +120,14 @@ adapt(
     ],
 )
 
-# Perf: shelf mount timing (baseline for lazy-mount work).
+# Perf: shelf timing from mount to first non-empty data (begin/end pair,
+# logged once per mount; already-loaded shelves end immediately).
 adapt(
     "coda/Sources/Coda/Features/Explore/ExploreShelves.swift",
     [
         (
             '        .task(id: ExploreCategoryModel.refreshKey(of: category)) { await model.refresh(category) }',
-            '        .onAppear { PerfSignpost.mark("探索", "货架挂载 \\(category.title)") }\n        .task(id: ExploreCategoryModel.refreshKey(of: category)) { await model.refresh(category) }',
+            '        .onAppear {\n            PerfSignpost.begin("shelf-\\(category.title)")\n            if !model.items.isEmpty { PerfSignpost.end("探索", "货架挂载 \\(category.title)", key: "shelf-\\(category.title)") }\n        }\n        .onChange(of: model.items.isEmpty) { isEmpty in\n            if !isEmpty { PerfSignpost.end("探索", "货架挂载 \\(category.title)", key: "shelf-\\(category.title)") }\n        }\n        .task(id: ExploreCategoryModel.refreshKey(of: category)) { await model.refresh(category) }',
         ),
     ],
 )

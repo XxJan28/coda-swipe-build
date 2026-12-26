@@ -968,6 +968,10 @@ struct TrackListView: View {
 
     // Playback state belongs to TrackRow; the list only starts playback.
     private let player = PlayerService.shared
+    /// First-row timing: from this list entering the page (state creation)
+    /// to the first row appearing, logged once per list identity.
+    @State private var perfListStart = ContinuousClock.now
+    @State private var perfFirstRowLogged = false
     var libraryLayout = MusicLibraryTrackLayout()
 
     private var showsColumnSeparator: Bool {
@@ -1092,7 +1096,10 @@ struct TrackListView: View {
             } else { row }
         }
         .onAppear {
-            if index == 0 { PerfSignpost.mark("歌单", "首行挂载 共\(tracks.count)首") }
+            if index == 0, !perfFirstRowLogged {
+                perfFirstRowLogged = true
+                PerfSignpost.mark("歌单", "首行挂载 共\(tracks.count)首", since: perfListStart)
+            }
             if index == tracks.count - 1 { onLastTrackAppear?() }
         }
         .overlay(alignment: .bottom) {

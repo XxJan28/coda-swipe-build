@@ -443,6 +443,7 @@ struct IOSMiniPlayerBar: View {
     private func showNowPlaying() {
         // The bar stays visible while idle; there is no player page to open yet.
         guard player.hasCurrentTrack, !tapSuppressed else { return }
+        PerfSignpost.begin("now-playing-open")
         #if os(iOS)
         if #available(iOS 18.0, *) {
             player.showNowPlaying = true

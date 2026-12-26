@@ -1053,6 +1053,7 @@ public struct IOSMainWindow: View {
         Binding(get: { nativeTab }, set: { tab in
             nativeTab = tab
             if tab == .searchPage {
+                PerfSignpost.begin("search-focus")
                 searchFocusRequested = true
             }
         })

@@ -14,6 +14,26 @@ enum PerfSignpost {
         log(scene, stage, ms)
     }
 
+    // Begin/end pairs for user-triggered work: duration is measured from
+    // the trigger, not from launch. Ending removes the pending entry, so
+    // repeated completion callbacks for the same opening log only once.
+    private static let pendingLock = NSLock()
+    private static var pending: [String: ContinuousClock.Instant] = [:]
+
+    static func begin(_ key: String) {
+        pendingLock.lock()
+        pending[key] = ContinuousClock.now
+        pendingLock.unlock()
+    }
+
+    static func end(_ scene: String, _ stage: String, key: String) {
+        pendingLock.lock()
+        let start = pending.removeValue(forKey: key)
+        pendingLock.unlock()
+        guard let start else { return }
+        mark(scene, stage, since: start)
+    }
+
     static func measure<T>(_ scene: String, _ stage: String,
                            _ work: () async throws -> T) async rethrows -> T {
         let id = signposter.makeSignpostID()

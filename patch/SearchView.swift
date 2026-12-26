@@ -548,7 +548,7 @@ struct SearchView: View {
                 searchFocused = true
             }
             #endif
-            PerfSignpost.mark("搜索", "聚焦置位")
+            PerfSignpost.end("搜索", "聚焦置位", key: "search-focus")
         }
         }
     }
