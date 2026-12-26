@@ -874,6 +874,22 @@ final class SpectrumBarsView: PlatformView {
     @MainActor
     private func tick() {
         let spectrum = AudioSpectrum.shared
+        // FFT only runs on the now-playing page; off it the bars are the
+        // decorative sine. Paused/invisible already stops this timer via
+        // `animating` and window/background state.
+        guard AudioSpectrum.isSamplingEnabled else {
+            let elapsed = CACurrentMediaTime() - startedAt
+            let span = Self.maxHeight - Self.minHeight
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for (i, bar) in bars.enumerated() {
+                let level = CGFloat(abs(sin(elapsed * 2.4 + Double(i) * 0.9)))
+                let height = Self.minHeight + span * level
+                bar.transform = CATransform3DMakeScale(1, height / Self.maxHeight, 1)
+            }
+            CATransaction.commit()
+            return
+        }
         let live: Bool
         switch spectrum.tapState {
         case .tapped:

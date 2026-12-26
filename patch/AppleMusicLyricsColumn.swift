@@ -254,10 +254,14 @@ struct AppleMusicLyricsColumn: View {
                     }
                 }
                 .onDisappear {
+                    // A track change recreates this column; the old one's
+                    // disappear must not clear the new one's visibility.
+                    if !player.showNowPlaying { player.setLyricsColumnVisible(false) }
                     seekFeedback = nil
                     movement = nil
                 }
                 .onChange(of: isPresented) { visible in
+                    player.setLyricsColumnVisible(visible && player.showNowPlaying)
                     seekFeedback = nil
                     if visible {
                         follow(cursor.activeIndex, proxy: proxy, height: viewport.size.height, animated: false)
@@ -269,6 +273,7 @@ struct AppleMusicLyricsColumn: View {
                     if reduced { movement = nil }
                 }
                 .onAppear {
+                    player.setLyricsColumnVisible(isPresented && player.showNowPlaying)
                     activeIndex = cursor.activeIndex
                     scrollGeometry.followedIndex = cursor.activeIndex
                     scrollGeometry.handledRevision = cursor.seekRevision
@@ -772,6 +777,18 @@ final class LyricBlurGate: ObservableObject {
             .dropFirst()
             .sink { [weak self] _ in self?.beginTransition() }
             .store(in: &subscriptions)
+        // Track changes and lyric-edition swaps rebuild every row; hold blur
+        // ~500ms so offscreen passes don't stack on the switch animation.
+        PlayerService.shared.$currentTrack
+            .map { $0?.id }
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] _ in self?.beginTransition(duration: 500_000_000) }
+            .store(in: &subscriptions)
+        PlayerService.shared.$lyrics
+            .dropFirst()
+            .sink { [weak self] _ in self?.beginTransition(duration: 500_000_000) }
+            .store(in: &subscriptions)
         // Blur yields as soon as the app resigns (the switcher scales the window
         // then), even though the karaoke wipe keeps running until background.
         MainWindowVisibility.shared.$isActive
@@ -799,13 +816,13 @@ final class LyricBlurGate: ObservableObject {
             .store(in: &subscriptions)
     }
 
-    private func beginTransition() {
+    private func beginTransition(duration: UInt64 = 700_000_000) {
         transitioning = true
         refresh()
         settle?.cancel()
         settle = Task { [weak self] in
             // The zoom presentation runs about half a second; allow it to land.
-            try? await Task.sleep(nanoseconds: 700_000_000)
+            try? await Task.sleep(nanoseconds: duration)
             guard !Task.isCancelled, let self else { return }
             self.transitioning = false
             self.refresh()

@@ -286,8 +286,20 @@ final class PlayerService: ObservableObject {
             }
         }
     }
+    /// Reported by the lyrics column; the 33ms clock and cursor sync only
+    /// run while lyrics are actually on screen, not on the artwork page.
+    private var lyricsColumnVisible = false
+    func setLyricsColumnVisible(_ visible: Bool) {
+        guard lyricsColumnVisible != visible else { return }
+        lyricsColumnVisible = visible
+        if visible, clockIsActive {
+            updateLyricsCursor(at: livePlaybackTime)
+            startClockSampling()
+        }
+    }
     @Published var showNowPlaying = false {
         didSet {
+            syncSpectrumSamplingEnabled()
             if showNowPlaying, clockIsActive {
                 updateLyricsCursor(at: livePlaybackTime)
                 startClockSampling()
@@ -1218,14 +1230,17 @@ final class PlayerService: ObservableObject {
     }
 
     private var clockSampleInterval: Duration {
+        // Scrubbing stays at full rate so the drag never feels stepped;
+        // the scrubber itself also follows the finger locally.
+        if isScrubbing { return .milliseconds(33) }
         guard clockIsActive else { return .seconds(1) }
         #if os(iOS)
         if UIApplication.shared.applicationState == .background {
             return .milliseconds(500)
         }
-        let showsLyrics = showNowPlaying || activePanel == .lyrics
+        let showsLyrics = (showNowPlaying && lyricsColumnVisible) || activePanel == .lyrics
         #else
-        let showsLyrics = showNowPlaying || activePanel == .lyrics || SettingsManager.shared.showDesktopLyrics
+        let showsLyrics = (showNowPlaying && lyricsColumnVisible) || activePanel == .lyrics || SettingsManager.shared.showDesktopLyrics
         if !MainWindowVisibility.shared.isVisible && !SettingsManager.shared.showDesktopLyrics {
             return .milliseconds(500)
         }
@@ -1240,8 +1255,10 @@ final class PlayerService: ObservableObject {
         let visible = MainWindowVisibility.shared.isVisible
         #endif
         // Paused audio needs no FFT either; gating on visibility alone kept
-        // sampling (and reporting live) through every pause.
-        let enabled = visible && isPlaying
+        // sampling (and reporting live) through every pause. The only FFT
+        // consumer is the now-playing fluid background; list spectrum bars
+        // run their decorative sine off the player, so browsing stops FFT.
+        let enabled = visible && isPlaying && showNowPlaying
         if AudioSpectrum.isSamplingEnabled != enabled {
             AudioSpectrum.isSamplingEnabled = enabled
             if !enabled { AudioSpectrum.shared.clearLive() }
@@ -1288,7 +1305,17 @@ final class PlayerService: ObservableObject {
         guard !isScrubbing, pendingSeek == nil,
               let seconds = engine.currentPlaybackTime, seconds.isFinite else { return }
         samplePlaybackReporting(position: seconds, advancing: isPlaying && engine.state == .playing && !isBuffering)
-        updateLyricsCursor(at: seconds)
+        // Cursor sync is lyric work; skip it when no lyrics are on screen.
+        // Becoming visible re-syncs immediately (setLyricsColumnVisible).
+        #if os(macOS)
+        let lyricsOnScreen = (showNowPlaying && lyricsColumnVisible) || activePanel == .lyrics
+            || SettingsManager.shared.showDesktopLyrics
+        #else
+        let lyricsOnScreen = (showNowPlaying && lyricsColumnVisible) || activePanel == .lyrics
+        #endif
+        if lyricsOnScreen {
+            updateLyricsCursor(at: seconds)
+        }
         if let actualDuration = engine.playbackDuration(referenceDuration: currentTrack?.duration ?? duration), abs(actualDuration - duration) > 0.1 {
             duration = actualDuration
             if let track = currentTrack { NowPlayingManager.shared.updateMetadata(for: track, duration: duration) }
