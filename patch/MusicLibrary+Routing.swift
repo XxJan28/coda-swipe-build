@@ -114,6 +114,13 @@ extension MusicLibrary {
         try await routed(id) { try await capability((any PlatformPlaylistPages).self).playlistDetail(id: id) }
     }
 
+    /// Unregistered playlist songs for chunked registration (P1-7); the
+    /// caller registers ~100 at a time and publishes progressively.
+    static func playlistContent(id: Int) async throws
+        -> (summary: PlaylistSummary, content: PlatformPlaylistContent) {
+        try await routed(id) { try await PlatformCatalogStore.shared.playlistContent(id: id) }
+    }
+
     static func toplists() async throws -> [ToplistItem] {
         try await capability((any PlatformChartPages).self).toplistItems()
     }

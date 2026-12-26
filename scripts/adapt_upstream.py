@@ -147,3 +147,166 @@ adapt(
         ),
     ],
 )
+
+# Perf P1-7: chunked registration of plugin playlist songs. The store
+# exposes unregistered content; PlaylistContent registers ~100 at a time,
+# publishing progressively, and finishes synchronously on demand so
+# play-all / search / sort / shuffle / download always see the full list.
+adapt(
+    "coda/Sources/Coda/Core/API/Shared/PlatformCatalogStore.swift",
+    [
+        (
+            "    func playlistDetail(id: Int) async throws -> PlaylistDetailPage {",
+            '''    /// Unregistered songs + summary for chunked registration (P1-7).
+    func playlistContent(id: Int) async throws
+        -> (summary: PlaylistSummary, content: PlatformPlaylistContent) {
+        let ticket = MusicProviderContext.shared.ticket
+        await prepareCatalog()
+        try MusicProviderContext.shared.check(ticket)
+        let item = try catalogPlaylist(id)
+        let content = try await MusicLibrary.capability((any PlatformPlaylistReading).self).loadPlaylist(item, id: id)
+        try MusicProviderContext.shared.check(ticket)
+        let summary = try playlist(content.playlist, owned: content.isOwned,
+                                   liked: content.isLiked, chart: content.isChart)
+        return (summary, content)
+    }
+
+    func playlistDetail(id: Int) async throws -> PlaylistDetailPage {''',
+        ),
+    ],
+)
+
+adapt(
+    "coda/Sources/Coda/Core/Storage/PlaylistContent.swift",
+    [
+        (
+            """    @Published var sortOrder: PlaylistTrackSort = .addedNewestFirst {
+        didSet { orderedTracks = sortOrder.sorted(tracks) }
+    }""",
+            """    @Published var sortOrder: PlaylistTrackSort = .addedNewestFirst {
+        didSet {
+            // Sorting always uses the complete list, never a partial chunk.
+            _ = completeTracks()
+            orderedTracks = sortOrder.sorted(tracks)
+        }
+    }
+    /// Songs not yet registered while chunked loading (P1-7) is in flight.
+    private var pendingSongs: [ProviderSong] = []
+    private var registeredTracks: [Track] = []
+    private var chunkGeneration = 0
+    private var pendingGeneration = -1
+
+    /// The complete list, finishing registration synchronously if chunked
+    /// loading is still in flight. Play-all, search, sort, shuffle and
+    /// download must use this, never the progressively published prefix.
+    @discardableResult
+    func completeTracks() -> [Track] {
+        guard !pendingSongs.isEmpty, pendingGeneration == loadGeneration else { return tracks }
+        chunkGeneration += 1
+        let rest = (try? PlatformCatalogStore.shared.tracks(pendingSongs)) ?? []
+        pendingSongs = []
+        registeredTracks += rest
+        tracks = registeredTracks
+        isLoadingMore = false
+        return tracks
+    }""",
+        ),
+        (
+            """    var filteredTracks: [Track] {
+        let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return orderedTracks }""",
+            """    var filteredTracks: [Track] {
+        let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return orderedTracks }""",
+        ),
+        (
+            "            let response = try await detailLoader(playlistID)",
+            """            let response = try await loadDetailChunked(generation: generation, scope: scope)""",
+        ),
+        (
+            "    private func loadRemainingTracks(generation: Int, scope: String?, token: UUID?, background: Bool) async throws {",
+            '''    /// Fetches unregistered songs and registers ~100 at a time, yielding
+    /// to the main thread between chunks and publishing progressively.
+    /// Order and total are unchanged; a newer load (generation/scope)
+    /// discards this one's chunks. Returns the complete page.
+    private func loadDetailChunked(generation: Int, scope: String?) async throws -> PlaylistDetailPage {
+        let (summary, content) = try await MusicLibrary.playlistContent(id: playlistID)
+        guard valid(generation, scope: scope) else {
+            throw CancellationError()
+        }
+        var detail = PlaylistDetail(summary: summary)
+        detail.qishuiFeed = content.qishuiFeed
+        if let description = content.description, !description.isEmpty { detail.description = description }
+        detail.trackCount = content.songs.count
+        self.detail = detail
+        chunkGeneration += 1
+        let chunk = chunkGeneration
+        pendingSongs = content.songs
+        pendingGeneration = generation
+        registeredTracks = []
+        isLoading = false
+        isLoadingMore = content.songs.count > 100
+        while !pendingSongs.isEmpty {
+            guard valid(generation, scope: scope), chunk == chunkGeneration else {
+                // Superseded, or completeTracks() already finished the list.
+                break
+            }
+            let slice = Array(pendingSongs.prefix(100))
+            pendingSongs.removeFirst(slice.count)
+            registeredTracks += try PlatformCatalogStore.shared.tracks(slice)
+            tracks = registeredTracks
+            if !pendingSongs.isEmpty {
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+        }
+        if chunk == chunkGeneration {
+            pendingSongs = []
+            isLoadingMore = false
+        }
+        var loaded = detail
+        loaded.tracks = registeredTracks
+        loaded.trackIds = registeredTracks.map { TrackIDRef(id: $0.id) }
+        loaded.trackCount = registeredTracks.count
+        if PlatformCatalogStore.shared.isFavoritesPlaylist(content.playlist), !content.isChart {
+            PlatformCatalogStore.shared.rememberLikedCover(id: playlistID, firstTrack: registeredTracks.first)
+        }
+        return .init(playlist: loaded, privileges: nil)
+    }
+
+    private func loadRemainingTracks(generation: Int, scope: String?, token: UUID?, background: Bool) async throws {''',
+        ),
+    ],
+)
+
+# Play-all (and shuffle, which walks that queue) uses the complete list.
+adapt(
+    "coda/Sources/Coda/Features/Detail/PlaylistDetailView.swift",
+    [
+        (
+            """            onPlayAll: {
+                player.play(tracks: playable, source: detail.playSource,""",
+            """            onPlayAll: {
+                player.play(tracks: model.completeTracks(), source: detail.playSource,""",
+        ),
+    ],
+)
+
+# In-list search completes registration before filtering (complete list).
+adapt(
+    "coda/Sources/Coda/Features/Detail/PlaylistDetailView.swift",
+    [
+        (
+            """                .panelRefresh(key: "playlist:\\(playlistID):\\(account.libraryRevision):\\(downloads.network.isKnown):\\(downloads.network.connected)") {
+                    await loadPlaylist(force: $0)
+                }""",
+            """                .panelRefresh(key: "playlist:\\(playlistID):\\(account.libraryRevision):\\(downloads.network.isKnown):\\(downloads.network.connected)") {
+                    await loadPlaylist(force: $0)
+                }
+                .onChange(of: model.filter) { query in
+                    if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        _ = model.completeTracks()
+                    }
+                }""",
+        ),
+    ],
+)
