@@ -190,26 +190,53 @@ adapt(
             orderedTracks = sortOrder.sorted(tracks)
         }
     }
-    /// Songs not yet registered while chunked loading (P1-7) is in flight.
-    private var pendingSongs: [ProviderSong] = []
-    private var registeredTracks: [Track] = []
+    /// Chunked registration state (P1-7): a slice leaves pending only
+    /// after registering successfully, so failures never silently drop songs.
+    private var chunkState: ChunkedRegistration<ProviderSong, Track>?
+    private var allChunkSongs: [ProviderSong] = []
     private var chunkGeneration = 0
     private var pendingGeneration = -1
+    /// Non-nil when registration failed after retry + whole-batch fallback.
+    @Published var chunkError: String?
+    var chunkIncomplete: Bool { chunkState.map { !$0.isComplete } ?? false }
+    var chunkLoadedCount: Int { chunkState?.loadedCount ?? tracks.count }
+    var chunkTotalCount: Int { chunkState?.totalCount ?? tracks.count }
 
     /// The complete list, finishing registration synchronously if chunked
-    /// loading is still in flight. Play-all, search, sort, shuffle and
-    /// download must use this, never the progressively published prefix.
+    /// loading is still in flight: retry once per slice, then whole-batch
+    /// fallback. Still failing keeps the loaded prefix, sets `chunkError`
+    /// (retryable from the UI) and never drops the remaining songs.
     @discardableResult
     func completeTracks() -> [Track] {
-        guard !pendingSongs.isEmpty, pendingGeneration == loadGeneration else { return tracks }
+        guard var state = chunkState, !state.isComplete,
+              pendingGeneration == loadGeneration else { return tracks }
         chunkGeneration += 1
-        let rest = (try? PlatformCatalogStore.shared.tracks(pendingSongs)) ?? []
-        pendingSongs = []
-        registeredTracks += rest
-        tracks = registeredTracks
+        do {
+            try state.registerAll { try PlatformCatalogStore.shared.tracks($0) }
+        } catch {
+            do {
+                try state.registerWholeBatch(allSongs: allChunkSongs) {
+                    try PlatformCatalogStore.shared.tracks($0)
+                }
+            } catch {
+                chunkState = state
+                tracks = state.registered
+                isLoadingMore = false
+                chunkError = String(localized: "歌单加载不完整，已加载 \(state.loadedCount)/\(state.totalCount) 首")
+                RunLog.error(.plugin, "歌单分片注册失败 已加载=\(state.loadedCount)/\(state.totalCount) \(error.localizedDescription)")
+                return tracks
+            }
+        }
+        chunkState = state
+        tracks = state.registered
         isLoadingMore = false
+        chunkError = nil
         return tracks
-    }""",
+    }
+
+    /// UI retry for a failed chunked load.
+    func retryCompleteTracks() { _ = completeTracks() }
+""",
         ),
         (
             """    var filteredTracks: [Track] {
@@ -241,32 +268,55 @@ adapt(
         self.detail = detail
         chunkGeneration += 1
         let chunk = chunkGeneration
-        pendingSongs = content.songs
+        allChunkSongs = content.songs
+        chunkState = ChunkedRegistration(songs: content.songs)
         pendingGeneration = generation
-        registeredTracks = []
+        chunkError = nil
         isLoading = false
         isLoadingMore = content.songs.count > 100
-        while !pendingSongs.isEmpty {
+        while let state = chunkState, !state.isComplete {
             guard valid(generation, scope: scope), chunk == chunkGeneration else {
                 // Superseded, or completeTracks() already finished the list.
                 break
             }
-            let slice = Array(pendingSongs.prefix(100))
-            pendingSongs.removeFirst(slice.count)
-            registeredTracks += try PlatformCatalogStore.shared.tracks(slice)
-            tracks = registeredTracks
-            if !pendingSongs.isEmpty {
+            var next = state
+            do {
+                try next.registerNext { try PlatformCatalogStore.shared.tracks($0) }
+            } catch {
+                try? await Task.sleep(for: .milliseconds(300))
+                do {
+                    try next.registerNext { try PlatformCatalogStore.shared.tracks($0) }
+                } catch {
+                    // Whole-batch fallback; still failing keeps the prefix,
+                    // surfaces a retryable error and stops (no silent drop).
+                    do {
+                        try next.registerWholeBatch(allSongs: allChunkSongs) {
+                            try PlatformCatalogStore.shared.tracks($0)
+                        }
+                    } catch {
+                        chunkState = next
+                        tracks = next.registered
+                        chunkError = String(localized: "歌单加载不完整，已加载 \(next.loadedCount)/\(next.totalCount) 首")
+                        RunLog.error(.plugin, "歌单分片注册失败 已加载=\(next.loadedCount)/\(next.totalCount) \(error.localizedDescription)")
+                        break
+                    }
+                }
+            }
+            guard chunk == chunkGeneration else { break }
+            chunkState = next
+            tracks = next.registered
+            if !next.isComplete {
                 try? await Task.sleep(for: .milliseconds(16))
             }
         }
         if chunk == chunkGeneration {
-            pendingSongs = []
             isLoadingMore = false
         }
+        let registeredTracks = chunkState?.registered ?? tracks
         var loaded = detail
         loaded.tracks = registeredTracks
         loaded.trackIds = registeredTracks.map { TrackIDRef(id: $0.id) }
-        loaded.trackCount = registeredTracks.count
+        loaded.trackCount = content.songs.count
         if PlatformCatalogStore.shared.isFavoritesPlaylist(content.playlist), !content.isChart {
             PlatformCatalogStore.shared.rememberLikedCover(id: playlistID, firstTrack: registeredTracks.first)
         }
@@ -286,7 +336,11 @@ adapt(
             """            onPlayAll: {
                 player.play(tracks: playable, source: detail.playSource,""",
             """            onPlayAll: {
-                player.play(tracks: model.completeTracks(), source: detail.playSource,""",
+                let list = model.completeTracks()
+                if model.chunkIncomplete {
+                    ToastCenter.shared.show(String(localized: "歌单未加载完，只播放已加载的 \(model.chunkLoadedCount)/\(model.chunkTotalCount) 首"))
+                }
+                player.play(tracks: list, source: detail.playSource,""",
         ),
     ],
 )
@@ -307,6 +361,39 @@ adapt(
                         _ = model.completeTracks()
                     }
                 }""",
+        ),
+    ],
+)
+
+# P1-7 failure/partial banner with retry; download stays enabled for the
+# loaded prefix instead of being disabled forever after a chunk failure.
+adapt(
+    "coda/Sources/Coda/Features/Detail/PlaylistDetailView.swift",
+    [
+        (
+            """        } else if model.tracks.count < detail.trackCount {
+            Text("已载入 \\(model.tracks.count)/\\(detail.trackCount) 首")
+                .font(Theme.Typography.caption)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, Theme.Layout.contentInset)
+        }""",
+            """        } else if model.tracks.count < detail.trackCount {
+            HStack(spacing: Theme.Spacing.control) {
+                Text(model.chunkError ?? String(localized: "已载入 \\(model.tracks.count)/\\(detail.trackCount) 首，未加载完时播放/下载只包含已加载部分"))
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(.secondary)
+                if model.chunkError != nil {
+                    Button("重试") { model.retryCompleteTracks() }
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+            }
+            .padding(.horizontal, Theme.Layout.contentInset)
+        }""",
+        ),
+        (
+            "                                     enabled: model.canDownloadAll, menuPresentation: true)",
+            "                                     enabled: !model.tracks.isEmpty, menuPresentation: true)",
         ),
     ],
 )

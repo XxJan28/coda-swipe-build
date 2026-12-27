@@ -81,6 +81,7 @@ workflows:
           cp patch/AggregateLibrarySections.swift coda/Sources/Coda/Features/Shared/AggregateLibrarySections.swift
           cp patch/TrackDownloadButton.swift coda/Sources/Coda/Features/Shared/TrackDownloadButton.swift
           cp patch/TrackList.swift coda/Sources/Coda/Features/Shared/TrackList.swift
+          cp patch/ChunkedRegistration.swift coda/Sources/Coda/Core/Storage/ChunkedRegistration.swift
           cp patch/SongCollectionSplitPage.swift coda/Sources/Coda/Features/Detail/SongCollectionSplitPage.swift
           cp patch/AppNavigationBarBackground.swift coda/Sources/Coda/Features/Shared/AppNavigationBarBackground.swift
           cp patch/AppleArtwork.swift coda/Sources/Coda/Core/AppleArtwork.swift
