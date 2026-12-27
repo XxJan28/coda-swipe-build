@@ -625,3 +625,29 @@ struct LXCallCancellationTests {
         #expect(server.ranges.isEmpty)
     }
 }
+
+@Suite("LX AES parameter validation")
+struct LXAESValidationTests {
+    private func b64(_ bytes: Int) -> String { Data(count: bytes).base64EncodedString() }
+
+    @Test func rejectsShortIVAndBadKey() {
+        // Regression: short IV was passed straight to CCCrypt (OOB read).
+        #expect(LXScriptRuntime.aesEncrypt(data: b64(16), key: b64(16), iv: b64(8),
+                                           mode: "aes-128-cbc") == nil)
+        #expect(LXScriptRuntime.aesEncrypt(data: b64(16), key: b64(16), iv: "!!not-base64!!",
+                                           mode: "aes-128-cbc") == nil)
+        #expect(LXScriptRuntime.aesEncrypt(data: b64(16), key: b64(10), iv: b64(16),
+                                           mode: "aes-128-cbc") == nil)
+    }
+
+    @Test func validVectorUnchanged() {
+        // AES-128-CBC, zero key/IV/plaintext block, PKCS#7 padded.
+        let out = LXScriptRuntime.aesEncrypt(data: b64(16), key: b64(16), iv: b64(16),
+                                             mode: "aes-128-cbc")
+        #expect(out != nil)
+        #expect(Data(base64Encoded: out ?? "")?.count == 32)
+        // ECB ignores IV.
+        #expect(LXScriptRuntime.aesEncrypt(data: b64(16), key: b64(32), iv: "",
+                                           mode: "aes-256-ecb") != nil)
+    }
+}

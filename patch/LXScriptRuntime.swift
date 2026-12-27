@@ -421,8 +421,23 @@ final class LXScriptRuntime: @unchecked Sendable {
     /// `aes-128-cbc` uses PKCS#7 padding; `aes-128-ecb` uses none, like LX.
     static func aesEncrypt(data: String, key: String, iv: String, mode: String) -> String? {
         guard let input = Data(base64Encoded: data), let keyData = Data(base64Encoded: key) else { return nil }
+        // CCCrypt reads a full block from the IV pointer and a key of the
+        // declared length; short buffers would be read out of bounds.
+        guard [kCCKeySizeAES128, kCCKeySizeAES192, kCCKeySizeAES256].contains(keyData.count) else {
+            log.error("aesEncrypt rejected key length \(keyData.count)")
+            return nil
+        }
         let isCBC = mode.lowercased().contains("cbc")
-        let ivData = isCBC ? (Data(base64Encoded: iv) ?? Data(count: kCCBlockSizeAES128)) : Data()
+        let ivData: Data
+        if isCBC {
+            guard let decoded = Data(base64Encoded: iv), decoded.count == kCCBlockSizeAES128 else {
+                log.error("aesEncrypt rejected IV (must decode to 16 bytes)")
+                return nil
+            }
+            ivData = decoded
+        } else {
+            ivData = Data()
+        }
         var output = Data(count: input.count + kCCBlockSizeAES128)
         let outputCapacity = output.count
         var written = 0
