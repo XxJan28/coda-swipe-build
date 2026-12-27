@@ -54,7 +54,9 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
     /// Called instead of reporting a failure when the system refuses the
     /// background session itself, so the transfer can move to a foreground one.
     var backgroundUnavailable: (@Sendable (_ token: String, _ request: URLRequest?) -> Void)?
-    private var progressDates: [String: Date] = [:]
+    /// Throttle state shared by the background and foreground session
+    /// queues; every access is under this lock (check + write atomic).
+    private let progressThrottle = OSAllocatedUnfairLock(initialState: ProgressThrottle())
     /// Background transfers whose finished file this process could not take;
     /// read on whichever session queue completes the task.
     private let handoffFailures = OSAllocatedUnfairLock(initialState: Set<String>())
@@ -152,9 +154,11 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                     didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
         guard let token = downloadTask.taskDescription else { return }
-        let now = Date()
-        guard now.timeIntervalSince(progressDates[token] ?? .distantPast) >= 0.25 || totalBytesWritten == totalBytesExpectedToWrite else { return }
-        progressDates[token] = now
+        let shouldReport = progressThrottle.withLock {
+            $0.shouldReport(token: token, now: Date(),
+                            complete: totalBytesWritten == totalBytesExpectedToWrite)
+        }
+        guard shouldReport else { return }
         continuation.yield(.progress(token: token, received: totalBytesWritten, expected: totalBytesExpectedToWrite))
     }
 
@@ -164,7 +168,7 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let token = task.taskDescription else { return }
-        progressDates[token] = nil
+        progressThrottle.withLock { $0.clear(token: token) }
         if let url = task.response?.url { NeteaseCDNHost.markReachable(url) }
         let handoffFailed = handoffFailures.withLock { $0.remove(token) != nil }
         if handoffFailed, error == nil, let fallback = backgroundUnavailable {
@@ -336,4 +340,19 @@ final class BackgroundDownloadTransport: DownloadTransport {
         foregroundSession?.invalidateAndCancel()
         delegate.continuation.finish()
     }
+}
+
+
+/// Pure progress-throttle logic, unit-testable without URLSession.
+/// Not thread-safe by itself; callers hold a lock around it.
+struct ProgressThrottle {
+    private var dates: [String: Date] = [:]
+    mutating func shouldReport(token: String, now: Date, complete: Bool) -> Bool {
+        guard complete || now.timeIntervalSince(dates[token] ?? .distantPast) >= 0.25 else {
+            return false
+        }
+        dates[token] = now
+        return true
+    }
+    mutating func clear(token: String) { dates[token] = nil }
 }
