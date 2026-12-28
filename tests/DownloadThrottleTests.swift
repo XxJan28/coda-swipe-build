@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import CodaCore
 
@@ -7,11 +8,15 @@ struct DownloadThrottleTests {
     @Test func throttlesWithinWindowAndAlwaysReportsComplete() {
         var throttle = ProgressThrottle()
         let t0 = Date(timeIntervalSince1970: 1000)
-        #expect(throttle.shouldReport(token: "a", now: t0, complete: false))
-        #expect(!throttle.shouldReport(token: "a", now: t0.addingTimeInterval(0.1), complete: false))
-        #expect(throttle.shouldReport(token: "a", now: t0.addingTimeInterval(0.1), complete: true))
+        let first = throttle.shouldReport(token: "a", now: t0, complete: false)
+        #expect(first)
+        let throttled = throttle.shouldReport(token: "a", now: t0.addingTimeInterval(0.1), complete: false)
+        #expect(!throttled)
+        let complete = throttle.shouldReport(token: "a", now: t0.addingTimeInterval(0.1), complete: true)
+        #expect(complete)
         throttle.clear(token: "a")
-        #expect(throttle.shouldReport(token: "a", now: t0.addingTimeInterval(0.1), complete: false))
+        let afterClear = throttle.shouldReport(token: "a", now: t0.addingTimeInterval(0.1), complete: false)
+        #expect(afterClear)
     }
 
     /// Hammers the locked throttle from many queues like the two session
