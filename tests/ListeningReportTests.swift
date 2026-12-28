@@ -38,7 +38,9 @@ struct ListeningReportTests {
         #expect(minutes(.month) == 20)
         #expect(minutes(.year) == 30)
         #expect(minutes(.all) == 40)
-        #expect(minutes(.month, offset: 1) == 10)
-        #expect(minutes(.week, offset: 1) == 0)
+        // offset 1 is the previous period (label: 上周 / 2026年11月):
+        // the 12-14 event is last week, November has no events.
+        #expect(minutes(.month, offset: 1) == 0)
+        #expect(minutes(.week, offset: 1) == 10)
     }
 }
