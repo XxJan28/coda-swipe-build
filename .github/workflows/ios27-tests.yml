@@ -39,10 +39,11 @@ jobs:
           cp tests/*.swift coda/Tests/CodaCoreTests/
 
       - name: Run unit tests (watchdog suite isolated)
+        timeout-minutes: 10
         run: |
           set -o pipefail
           cd coda
-          swift test --skip LXWatchdogTests 2>&1 | tee ../swift-test.log
+          swift test --no-parallel --skip LXWatchdogTests 2>&1 | tee ../swift-test.log
 
       - name: Run LX watchdog suite alone
         if: always()
