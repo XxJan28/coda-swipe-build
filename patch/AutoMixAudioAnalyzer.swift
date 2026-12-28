@@ -1347,3 +1347,6 @@ nonisolated enum AutoMixDurationGate {
         Int(duration * 50) * 8 * MemoryLayout<Float>.stride * 2
     }
 }
+
+// Compile retrigger: previous run cancelled before runner allocation.
+// CI retrigger: verify AutoMix duration gate on Xcode 27.
