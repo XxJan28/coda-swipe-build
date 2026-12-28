@@ -1049,9 +1049,10 @@ actor AutoMixAudioAnalyzer {
                 let tailBytes = min(totalLength - lengthAtOffset,
                                     (maximumSampleCount - samples.count) * MemoryLayout<Float>.stride)
                 var tail = [Float](repeating: 0, count: tailBytes / MemoryLayout<Float>.stride)
+                let tailByteCount = tail.count * MemoryLayout<Float>.stride
                 let copyStatus = tail.withUnsafeMutableBytes { raw in
                     CMBlockBufferCopyDataBytes(blockBuffer, atOffset: lengthAtOffset,
-                                               dataLength: tail.count * MemoryLayout<Float>.stride,
+                                               dataLength: tailByteCount,
                                                destination: raw.baseAddress!)
                 }
                 if copyStatus == kCMBlockBufferNoErr { samples.append(contentsOf: tail) }
