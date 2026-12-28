@@ -20,7 +20,9 @@ final class LyricsCursor: ObservableObject {
     /// whole lyrics on every clock sample.
     private var lyricsRevision: UInt?
     private var lines: [TimedLyricLine] = []
-    private var indicesByID: [String: Int] = [:]
+    /// One id can name several lines (identical time and text share a
+    /// fallback id); every occurrence must highlight, none is dropped.
+    private var indicesByID: [String: [Int]] = [:]
     private var rate: Double = 0
     private var duration: TimeInterval = 0
     private var advanceTime: TimeInterval = 0
@@ -51,7 +53,8 @@ final class LyricsCursor: ObservableObject {
             self.lyrics = lyrics
             lyricsRevision = revision
             lines = lyrics?.synchronizedLines ?? []
-            indicesByID = Dictionary(uniqueKeysWithValues: lines.enumerated().map { ($0.element.id, $0.offset) })
+            indicesByID = Dictionary(grouping: lines.enumerated(), by: { $0.element.id })
+                .mapValues { $0.map(\.offset) }
             lastNextTransitionTime = nil
         }
         // The engine reports whole render blocks, so samples jitter around the
@@ -85,8 +88,8 @@ final class LyricsCursor: ObservableObject {
         let position = LyricPlaybackTimeline.position(
             at: clock.position(at: date, duration: duration) + timeOffset + advanceTime, in: lines)
         lastNextTransitionTime = position.nextTransitionTime
-        let index = position.highlightedLyricID.flatMap { indicesByID[$0] }
-        let active = Set(position.activeLyricIDs.compactMap { indicesByID[$0] })
+        let index = position.highlightedLyricID.flatMap { indicesByID[$0]?.first }
+        let active = Set(position.activeLyricIDs.flatMap { indicesByID[$0] ?? [] })
         if activeIndex != index { activeIndex = index }
         if activeIndices != active { activeIndices = active }
         return position
