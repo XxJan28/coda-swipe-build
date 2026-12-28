@@ -1,0 +1,62 @@
+name: iOS 27 unit tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - final-ios27-tabview
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode 27
+        run: |
+          set -e
+          ls -d /Applications/Xcode*.app
+          if [ -d /Applications/Xcode_27.app ]; then
+            echo "DEVELOPER_DIR=/Applications/Xcode_27.app/Contents/Developer" >> "$GITHUB_ENV"
+          fi
+          xcodebuild -version
+          xcodebuild -version | grep -E '^Xcode 27\.' || { echo 'Xcode 27 required'; exit 1; }
+
+      - name: Assemble app (upstream 1e8deb6 + patch + tests)
+        run: |
+          set -e
+          git clone https://github.com/Wow-CaiCai/Coda.git coda
+          git -C coda checkout 1e8deb6
+          python3 scripts/adapt_upstream.py
+          grep -E '^\s+cp patch/' codemagic.yaml | sed 's/^ *//' | while read -r line; do
+            echo "$line"
+            eval "$line"
+          done
+          cp tests/*.swift coda/Tests/CodaCoreTests/
+
+      - name: Run unit tests (watchdog suite isolated)
+        run: |
+          set -o pipefail
+          cd coda
+          swift test --skip LXWatchdogTests 2>&1 | tee ../swift-test.log
+
+      - name: Run LX watchdog suite alone
+        timeout-minutes: 10
+        run: |
+          set -o pipefail
+          cd coda
+          swift test --filter LXWatchdogTests 2>&1 | tee ../swift-test-watchdog.log
+
+      - name: Upload test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios27-unit-test-logs
+          path: |
+            swift-test.log
+            swift-test-watchdog.log
+          if-no-files-found: warn
