@@ -122,3 +122,54 @@ workflows:
           shasum -a 256 "$CM_BUILD_DIR/dist/Coda-swipe.ipa"
     artifacts:
       - dist/Coda-swipe.ipa
+
+  unit-tests:
+    name: Run Coda unit tests
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: latest
+    scripts:
+      - name: Verify Xcode 27 and assemble upstream + patch + tests
+        script: |
+          set -e
+          xcodebuild -version
+          xcodebuild -version | grep -E '^Xcode 27\.' || { echo 'Xcode 27 required'; exit 1; }
+          git clone https://github.com/Wow-CaiCai/Coda.git coda
+          git -C coda checkout 1e8deb6
+          python3 scripts/adapt_upstream.py
+          grep -E '^\s+cp patch/' codemagic.yaml | sed 's/^ *//' | while read -r line; do
+            echo "$line"
+            eval "$line"
+          done
+          cp tests/*.swift coda/Tests/CodaCoreTests/
+      - name: Run unit tests (watchdog suite isolated, always runs)
+        script: |
+          set +e
+          cd coda
+          swift test --skip LXWatchdogTests 2>&1 | tee ../swift-test.log
+          MAIN_RC=${PIPESTATUS[0]}
+          echo "=== LX watchdog suite alone (10 minute timeout) ==="
+          python3 - <<'PY' 2>&1 | tee ../swift-test-watchdog.log
+          import os, signal, subprocess, sys
+          p = subprocess.Popen(["swift", "test", "--filter", "LXWatchdogTests"],
+                               start_new_session=True)
+          try:
+              sys.exit(p.wait(timeout=600))
+          except subprocess.TimeoutExpired:
+              print("LX watchdog suite timed out after 600s, killing process group", flush=True)
+              os.killpg(p.pid, signal.SIGKILL)
+              p.wait()
+              sys.exit(124)
+          PY
+          WATCHDOG_RC=${PIPESTATUS[0]}
+          echo "main tests exit: $MAIN_RC"
+          echo "watchdog tests exit: $WATCHDOG_RC"
+          if [ "$MAIN_RC" -ne 0 ] || [ "$WATCHDOG_RC" -ne 0 ]; then
+            echo "UNIT TESTS FAILED"
+            exit 1
+          fi
+          echo "UNIT TESTS PASSED"
+    artifacts:
+      - swift-test.log
+      - swift-test-watchdog.log
