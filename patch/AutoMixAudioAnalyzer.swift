@@ -1350,3 +1350,4 @@ nonisolated enum AutoMixDurationGate {
 
 // Compile retrigger: previous run cancelled before runner allocation.
 // CI retrigger: verify AutoMix duration gate on Xcode 27.
+// CI retrigger 2: runner not acquired on previous attempt.
