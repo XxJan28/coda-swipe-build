@@ -193,14 +193,20 @@ adapt(
     /// Chunked registration state (P1-7): a slice leaves pending only
     /// after registering successfully, so failures never silently drop songs.
     private var chunkState: ChunkedRegistration<ProviderSong, Track>?
+    /// Injected-loader path: tracks arrive registered, chunking only
+    /// publishes them progressively (privileges merge once, on return).
+    private var injectedChunkState: ChunkedRegistration<Track, Track>?
     private var allChunkSongs: [ProviderSong] = []
     private var chunkGeneration = 0
     private var pendingGeneration = -1
     /// Non-nil when registration failed after retry + whole-batch fallback.
     @Published var chunkError: String?
-    var chunkIncomplete: Bool { chunkState.map { !$0.isComplete } ?? false }
-    var chunkLoadedCount: Int { chunkState?.loadedCount ?? tracks.count }
-    var chunkTotalCount: Int { chunkState?.totalCount ?? tracks.count }
+    var chunkIncomplete: Bool {
+        (chunkState.map { !$0.isComplete } ?? false)
+            || (injectedChunkState.map { !$0.isComplete } ?? false)
+    }
+    var chunkLoadedCount: Int { injectedChunkState?.loadedCount ?? chunkState?.loadedCount ?? tracks.count }
+    var chunkTotalCount: Int { injectedChunkState?.totalCount ?? chunkState?.totalCount ?? tracks.count }
 
     /// The complete list, finishing registration synchronously if chunked
     /// loading is still in flight: retry once per slice, then whole-batch
@@ -208,6 +214,15 @@ adapt(
     /// (retryable from the UI) and never drops the remaining songs.
     @discardableResult
     func completeTracks() -> [Track] {
+        if var injected = injectedChunkState, !injected.isComplete,
+           pendingGeneration == loadGeneration {
+            chunkGeneration += 1
+            try? injected.registerAll { $0 }
+            injectedChunkState = injected
+            tracks = injected.registered
+            isLoadingMore = false
+            return tracks
+        }
         guard var state = chunkState, !state.isComplete,
               pendingGeneration == loadGeneration else { return tracks }
         chunkGeneration += 1
@@ -239,6 +254,17 @@ adapt(
 """,
         ),
         (
+            # nil = real app path (unregistered chunked registration);
+            # non-nil = injected loader (tests/other providers), whose
+            # response and privileges must be honoured, never bypassed.
+            "    private let detailLoader: (Int) async throws -> PlaylistDetailPage",
+            "    private let detailLoader: ((Int) async throws -> PlaylistDetailPage)?",
+        ),
+        (
+            "         detailLoader: @escaping (Int) async throws -> PlaylistDetailPage = { try await MusicLibrary.playlistDetail(id: $0) },",
+            "         detailLoader: ((Int) async throws -> PlaylistDetailPage)? = nil,",
+        ),
+        (
             """    var filteredTracks: [Track] {
         let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return orderedTracks }""",
@@ -257,6 +283,37 @@ adapt(
     /// Order and total are unchanged; a newer load (generation/scope)
     /// discards this one's chunks. Returns the complete page.
     private func loadDetailChunked(generation: Int, scope: String?) async throws -> PlaylistDetailPage {
+        if let detailLoader {
+            // Injected loader first: its data and privileges are the
+            // response. Tracks arrive registered; publish ~100 at a time
+            // (order/total unchanged, stale generations discarded), then
+            // return the page untouched so the caller merges privileges
+            // exactly once. Empty data publishes nothing and never traps.
+            let response = try await detailLoader(playlistID)
+            guard valid(generation, scope: scope) else { throw CancellationError() }
+            detail = response.playlist
+            chunkGeneration += 1
+            let chunk = chunkGeneration
+            chunkState = nil
+            injectedChunkState = ChunkedRegistration(songs: response.playlist.tracks)
+            pendingGeneration = generation
+            chunkError = nil
+            isLoading = false
+            isLoadingMore = response.playlist.tracks.count > 100
+            while let state = injectedChunkState, !state.isComplete {
+                guard valid(generation, scope: scope), chunk == chunkGeneration else { break }
+                var next = state
+                try next.registerNext { $0 }
+                guard chunk == chunkGeneration else { break }
+                injectedChunkState = next
+                tracks = next.registered
+                if !next.isComplete {
+                    try? await Task.sleep(for: .milliseconds(16))
+                }
+            }
+            if chunk == chunkGeneration { isLoadingMore = false }
+            return response
+        }
         let (summary, content) = try await MusicLibrary.playlistContent(id: playlistID)
         guard valid(generation, scope: scope) else {
             throw CancellationError()
@@ -269,6 +326,7 @@ adapt(
         chunkGeneration += 1
         let chunk = chunkGeneration
         allChunkSongs = content.songs
+        injectedChunkState = nil
         chunkState = ChunkedRegistration(songs: content.songs)
         pendingGeneration = generation
         chunkError = nil
