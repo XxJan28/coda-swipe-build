@@ -199,6 +199,7 @@ nonisolated enum AutoMixAnalysisError: LocalizedError {
     case invalidAudioBuffer
     case invalidModelOutput
     case invalidRemoteResponse
+    case durationOutOfRange
 
     var errorDescription: String? {
         switch self {
@@ -217,6 +218,8 @@ nonisolated enum AutoMixAnalysisError: LocalizedError {
             String(localized: "BeatNet 返回了无效结果。")
         case .invalidRemoteResponse:
             String(localized: "无法下载用于 BeatNet 分析的歌曲音频。")
+        case .durationOutOfRange:
+            String(localized: "歌曲时长异常或过长，跳过 AutoMix 分析。")
         }
     }
 }
@@ -296,7 +299,16 @@ actor AutoMixAudioAnalyzer {
     func analyzeFullTrack(
         _ request: AutoMixAnalysisRequest
     ) async throws -> AutoMixTrackAnalysis {
-        let duration = max(request.duration, 0)
+        // Abnormal/over-long durations skip AutoMix entirely (the caller
+        // falls back to a normal track change). Memory math: 50 fps x
+        // 8 Float arrays = 1.6 KB/s merged, plus the same again retained
+        // in per-segment analyses, and a pair analyzes concurrently:
+        // 2 h would peak near 46 MB. The 30-minute cap keeps a pair
+        // near 12 MB.
+        guard AutoMixDurationGate.accepts(request.duration) else {
+            throw AutoMixAnalysisError.durationOutOfRange
+        }
+        let duration = request.duration
         if let cached = cachedFullTrackAnalyses[request.songID] {
             cachedFullTrackOrder.removeAll { $0 == request.songID }
             cachedFullTrackOrder.append(request.songID)
@@ -1016,11 +1028,13 @@ actor AutoMixAudioAnalyzer {
                   let dataPointer else {
                 throw AutoMixAnalysisError.invalidAudioBuffer
             }
-            let availableCount =
-                totalLength / MemoryLayout<Float>.stride
+            // Only `lengthAtOffset` bytes are contiguous at this pointer;
+            // reading `totalLength` can run past the first block.
+            let contiguousCount =
+                lengthAtOffset / MemoryLayout<Float>.stride
             let remainingCount =
                 maximumSampleCount - samples.count
-            let count = min(availableCount, remainingCount)
+            let count = min(contiguousCount, remainingCount)
             let floats = UnsafeRawPointer(dataPointer)
                 .assumingMemoryBound(to: Float.self)
             samples.append(
@@ -1029,6 +1043,19 @@ actor AutoMixAudioAnalyzer {
                     count: count
                 )
             )
+            if lengthAtOffset < totalLength, samples.count < maximumSampleCount {
+                // Non-contiguous tail: copy the rest through the block
+                // buffer API instead of dereferencing past the first block.
+                let tailBytes = min(totalLength - lengthAtOffset,
+                                    (maximumSampleCount - samples.count) * MemoryLayout<Float>.stride)
+                var tail = [Float](repeating: 0, count: tailBytes / MemoryLayout<Float>.stride)
+                let copyStatus = tail.withUnsafeMutableBytes { raw in
+                    CMBlockBufferCopyDataBytes(blockBuffer, atOffset: lengthAtOffset,
+                                               dataLength: tail.count * MemoryLayout<Float>.stride,
+                                               destination: raw.baseAddress!)
+                }
+                if copyStatus == kCMBlockBufferNoErr { samples.append(contentsOf: tail) }
+            }
         }
         try Task.checkCancellation()
         if reader.status == .cancelled {
@@ -1304,5 +1331,19 @@ nonisolated private enum BeatNetTemporalDecoder {
             + max(correlationScore, 0) * 0.35
             + downbeatMean * 0.15
         return Double(min(max(value, 0), 1))
+    }
+}
+
+
+/// Duration gate for AutoMix analysis (pure, unit-testable).
+nonisolated enum AutoMixDurationGate {
+    /// 30 minutes: see the memory math at the call site.
+    static let maximumDuration: TimeInterval = 30 * 60
+    static func accepts(_ duration: TimeInterval) -> Bool {
+        duration.isFinite && duration > 0 && duration <= maximumDuration
+    }
+    /// Estimated peak bytes for one track's merged + segment arrays.
+    static func estimatedBytes(duration: TimeInterval) -> Int {
+        Int(duration * 50) * 8 * MemoryLayout<Float>.stride * 2
     }
 }
