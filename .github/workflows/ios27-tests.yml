@@ -45,6 +45,7 @@ jobs:
           swift test --skip LXWatchdogTests 2>&1 | tee ../swift-test.log
 
       - name: Run LX watchdog suite alone
+        if: always()
         timeout-minutes: 10
         run: |
           set -o pipefail
