@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+@testable import CodaCore
 // ArtistHeroMetrics lives in the app target (ArtistDetailView.swift);
 // run from an app test target. Not run locally (no Swift toolchain).
 @Suite struct ArtistHeroMetricsTests {
