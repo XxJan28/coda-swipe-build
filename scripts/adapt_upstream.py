@@ -397,3 +397,26 @@ adapt(
         ),
     ],
 )
+
+# LX watchdog: surface a poisoned (timed-out) script in the source list
+# and tell the user; it stays disabled for the rest of this app run.
+adapt(
+    "coda/Sources/Coda/Core/Player/AudioSources/CustomSource/CustomSourceStore.swift",
+    [
+        (
+            """        runtime.onUpdateNotice = { [weak self] notice in
+            Task { @MainActor in self?.updateNotices[id] = notice }
+        }""",
+            """        runtime.onUpdateNotice = { [weak self] notice in
+            Task { @MainActor in self?.updateNotices[id] = notice }
+        }
+        runtime.onPoisoned = { [weak self] in
+            Task { @MainActor in
+                self?.statuses[id] = .failed(String(localized: "运行超时，已停用（重启 App 后恢复）"))
+                self?.runtimes[id] = nil
+                ToastCenter.shared.show(String(localized: "音源 \\(source.name) 运行超时，已停用"))
+            }
+        }""",
+        ),
+    ],
+)

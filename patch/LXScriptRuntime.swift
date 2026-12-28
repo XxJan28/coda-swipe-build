@@ -2,6 +2,7 @@ import CommonCrypto
 import CryptoKit
 import Foundation
 import JavaScriptCore
+import os
 import os.log
 import Security
 
@@ -27,6 +28,7 @@ final class LXScriptRuntime: @unchecked Sendable {
         case initTimedOut
         case requestTimedOut
         case notLoaded
+        case scriptDisabled
 
         var errorDescription: String? {
             switch self {
@@ -35,6 +37,7 @@ final class LXScriptRuntime: @unchecked Sendable {
             case .initTimedOut: return String(localized: "脚本未在限定时间内完成初始化")
             case .requestTimedOut: return String(localized: "音源请求超时")
             case .notLoaded: return String(localized: "音源脚本未加载")
+            case .scriptDisabled: return String(localized: "音源脚本已停用（运行超时）")
             }
         }
     }
@@ -53,6 +56,61 @@ final class LXScriptRuntime: @unchecked Sendable {
 
     let name: String
     var onUpdateNotice: (@Sendable (UpdateNotice) -> Void)?
+    /// Called once when the watchdog poisons this script (see below).
+    var onPoisoned: (@Sendable () -> Void)?
+
+    /// Watchdog: JavaScriptCore has no public execution interrupt, and a
+    /// script in a synchronous infinite loop occupies `queue`, so the
+    /// on-queue timeouts/close can never run. Timers therefore live off
+    /// `queue`; on timeout the script is poisoned for the rest of this
+    /// app run (by name, so no fresh instance revives it) and callers
+    /// fail over to other sources. The stuck thread itself cannot be
+    /// killed with public API and burns a core until the app exits.
+    private static let poisonedNames = OSAllocatedUnfairLock(initialState: Set<String>())
+    static func isPoisoned(_ name: String) -> Bool {
+        poisonedNames.withLock { $0.contains(name) }
+    }
+    private func poison() {
+        let first = Self.poisonedNames.withLock { $0.insert(name).inserted }
+        if first {
+            Self.log.error("script=\(self.name, privacy: .public) watchdog timeout, disabled for this run")
+            RunLog.error(.source, "音源 \(name) 运行超时，已停用（重启 App 后恢复）")
+            onPoisoned?()
+        }
+    }
+    /// Races `operation` against an off-queue timer. On timeout the
+    /// script is poisoned and `timeoutError` is thrown; the operation's
+    /// late result is discarded.
+    private func withWatchdog<T: Sendable>(timeout: TimeInterval, timeoutError: RuntimeError,
+                                           operation: @escaping @Sendable () async throws -> T) async throws -> T {
+        if Self.isPoisoned(name) { throw RuntimeError.scriptDisabled }
+        let gate = OSAllocatedUnfairLock(initialState: false)
+        return try await withCheckedThrowingContinuation { continuation in
+            let timer = DispatchWorkItem { [weak self] in
+                let won = gate.withLock { done -> Bool in
+                    if done { return false }; done = true; return true
+                }
+                guard won else { return }
+                self?.poison()
+                continuation.resume(throwing: timeoutError)
+            }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: timer)
+            Task {
+                do {
+                    let value = try await operation()
+                    let won = gate.withLock { done -> Bool in
+                        if done { return false }; done = true; return true
+                    }
+                    if won { timer.cancel(); continuation.resume(returning: value) }
+                } catch {
+                    let won = gate.withLock { done -> Bool in
+                        if done { return false }; done = true; return true
+                    }
+                    if won { timer.cancel(); continuation.resume(throwing: error) }
+                }
+            }
+        }
+    }
 
     private let queue = DispatchQueue(label: "wow.caicai.coda.custom-source")
     private let session: URLSession
@@ -90,6 +148,12 @@ final class LXScriptRuntime: @unchecked Sendable {
 
     /// Evaluates the script and waits for its `inited` event.
     func load(script: String, info: [String: String]) async throws -> Capabilities {
+        try await withWatchdog(timeout: Self.initTimeout + 2, timeoutError: .initTimedOut) { [self] in
+            try await loadOnQueue(script: script, info: info)
+        }
+    }
+
+    private func loadOnQueue(script: String, info: [String: String]) async throws -> Capabilities {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Capabilities, Error>) in
             queue.async { [self] in
                 guard let context = JSContext(virtualMachine: JSVirtualMachine()) else {
@@ -129,6 +193,12 @@ final class LXScriptRuntime: @unchecked Sendable {
     }
 
     func musicURL(id: String, platform: String, quality: String, musicInfo: [String: Any]) async throws -> String {
+        try await withWatchdog(timeout: Self.callTimeout + 2, timeoutError: .requestTimedOut) { [self] in
+            try await musicURLOnQueue(id: id, platform: platform, quality: quality, musicInfo: musicInfo)
+        }
+    }
+
+    private func musicURLOnQueue(id: String, platform: String, quality: String, musicInfo: [String: Any]) async throws -> String {
         let payload: [String: Any] = [
             "id": id, "source": platform, "action": "musicUrl",
             "info": ["type": quality, "musicInfo": musicInfo],

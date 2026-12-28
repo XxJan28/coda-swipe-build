@@ -651,3 +651,25 @@ struct LXAESValidationTests {
                                            mode: "aes-256-ecb") != nil)
     }
 }
+
+@Suite("LX watchdog")
+struct LXWatchdogTests {
+    /// A top-level infinite loop must fail load within the watchdog
+    /// window instead of hanging forever, and the script stays disabled
+    /// for this run (a fresh instance is refused immediately).
+    /// NOTE: the stuck JS thread keeps burning a core in the test
+    /// process; run this suite isolated in CI.
+    @Test func infiniteLoopTimesOutAndStaysDisabled() async {
+        let runtime = LXScriptRuntime(name: "watchdog-fixture")
+        let start = Date()
+        await #expect(throws: LXScriptRuntime.RuntimeError.self) {
+            try await runtime.load(script: "while (true) {}", info: ["name": "watchdog-fixture"])
+        }
+        #expect(Date().timeIntervalSince(start) < LXScriptRuntime.initTimeout + 10)
+        #expect(LXScriptRuntime.isPoisoned("watchdog-fixture"))
+        let fresh = LXScriptRuntime(name: "watchdog-fixture")
+        await #expect(throws: LXScriptRuntime.RuntimeError.self) {
+            try await fresh.load(script: "const a = 1", info: ["name": "watchdog-fixture"])
+        }
+    }
+}
