@@ -92,7 +92,8 @@ struct PlaybackQueuePlanTests {
         let wifi = DownloadNetworkState(connected: true, expensive: false, constrained: false)
         #expect(QueuePrefetcher.permits(network: wifi, lowPower: false))
         #expect(!QueuePrefetcher.permits(network: wifi, lowPower: true))
-        #expect(!QueuePrefetcher.permits(network: .init(connected: true, expensive: true, constrained: false), lowPower: false))
+        // Cellular prefetch is intended; Low Data Mode (constrained) still stops it.
+        #expect(QueuePrefetcher.permits(network: .init(connected: true, expensive: true, constrained: false), lowPower: false))
         #expect(!QueuePrefetcher.permits(network: .init(connected: true, expensive: false, constrained: true), lowPower: false))
         #expect(!QueuePrefetcher.permits(network: .init(connected: false, expensive: false, constrained: false), lowPower: false))
         #expect(!QueuePrefetcher.permits(network: .unknown, lowPower: false))
