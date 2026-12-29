@@ -535,3 +535,13 @@ adapt("coda/Tests/CodaCoreTests/PluginRuntimeTests.swift", [(
     'locales: [withoutRegion: "near", "en": "en"]',
     'locales: Dictionary([(withoutRegion, "near"), ("en", "en")], uniquingKeysWith: { first, _ in first })',
 )])
+
+# signInOffersWhatThePluginImplements opens https://localhost/ as its web
+# login page. The web-session host gate (declared hosts only) rejects it
+# because the test manifest declares only example.com, the JS call throws,
+# and the test polls `verification` forever. Declare localhost in the
+# test manifest; assertions unchanged.
+adapt("coda/Tests/CodaCoreTests/PluginWebPageTests.swift", [(
+    'PluginRuntimeTests.manifest(id: "login-methods", requires: ["auth@1"], permissions: ["ui.web"])',
+    'PluginRuntimeTests.manifest(id: "login-methods", requires: ["auth@1"], permissions: ["ui.web"], hosts: ["example.com", "localhost"])',
+)])
