@@ -147,15 +147,15 @@ workflows:
         script: |
           set +e
           cd coda
-          echo "=== Main suite serial (10 minute timeout) ==="
+          echo "=== Main suite serial (20 minute timeout) ==="
           python3 - <<'PY' 2>&1 | tee ../swift-test.log
           import os, signal, subprocess, sys
-          p = subprocess.Popen(["swift", "test", "--skip", "LXWatchdogTests"],
+          p = subprocess.Popen(["swift", "test", "--no-parallel", "--skip", "LXWatchdogTests"],
                                start_new_session=True)
           try:
-              sys.exit(p.wait(timeout=600))
+              sys.exit(p.wait(timeout=1200))
           except subprocess.TimeoutExpired:
-              print("Main suite timed out after 600s, killing process group", flush=True)
+              print("Main suite timed out after 1200s, killing process group", flush=True)
               os.killpg(p.pid, signal.SIGKILL)
               p.wait()
               sys.exit(124)
