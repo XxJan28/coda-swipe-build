@@ -527,3 +527,11 @@ adapt("coda/Sources/Coda/Core/Player/Lyrics/TimedLyricTextBuilder.swift", [(
                 }, uniquingKeysWith: { first, _ in first }
             )""",
 )])
+
+# stringTablesFollowTheLanguage: on an English CI machine withoutRegion
+# is "en", so the dictionary literal [withoutRegion: "near", "en": "en"]
+# has duplicate keys and traps. Merge instead, near table wins.
+adapt("coda/Tests/CodaCoreTests/PluginRuntimeTests.swift", [(
+    'locales: [withoutRegion: "near", "en": "en"]',
+    'locales: Dictionary([(withoutRegion, "near"), ("en", "en")], uniquingKeysWith: { first, _ in first })',
+)])
