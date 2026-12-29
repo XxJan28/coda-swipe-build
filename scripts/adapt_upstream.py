@@ -495,3 +495,10 @@ adapt("coda/Sources/Coda/Features/Player/DesktopLyricScrollTransition.swift", [
                         settlingDuration: settling * scale, timeScale: 1 / scale, startedAt: date))
         }, uniquingKeysWith: { first, _ in first })"""),
 ])
+
+# Cellular prefetch is intended (user decision): sync upstream assertion.
+# Expensive access allowed; constrained (low data mode) still forbidden.
+adapt("coda/Tests/CodaCoreTests/NeteaseCDNHostTests.swift", [(
+    "#expect(requests.allSatisfy { !$0.allowsExpensiveNetworkAccess && !$0.allowsConstrainedNetworkAccess })",
+    "#expect(requests.allSatisfy { $0.allowsExpensiveNetworkAccess && !$0.allowsConstrainedNetworkAccess })",
+)])
