@@ -150,7 +150,7 @@ workflows:
           echo "=== Main suite serial (10 minute timeout) ==="
           python3 - <<'PY' 2>&1 | tee ../swift-test.log
           import os, signal, subprocess, sys
-          p = subprocess.Popen(["swift", "test", "--no-parallel", "--skip", "LXWatchdogTests"],
+          p = subprocess.Popen(["swift", "test", "--skip", "LXWatchdogTests"],
                                start_new_session=True)
           try:
               sys.exit(p.wait(timeout=600))
