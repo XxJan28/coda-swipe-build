@@ -147,29 +147,78 @@ workflows:
         script: |
           set +e
           cd coda
-          echo "=== Main suite serial, 3 shards by suite name (10 minute timeout each) ==="
+          echo "=== Main suite serial, 3 shards from swift test list (10 minute timeout each) ==="
           python3 - <<'PY' 2>&1 | tee ../swift-test.log
-          import os, signal, subprocess, sys
+          import os, pty, re, select, signal, subprocess, sys, time
           # One process for all ~700 tests hangs deterministically after
-          # LyricsIdentityTests (~375 tests in, next test never starts),
-          # consistent with cooperative-pool exhaustion from leaked blocked
-          # tasks in earlier suites. Shard by suite-type initial so every
-          # test still runs, each shard in a fresh process.
+          # LyricsIdentityTests. The previous initial-letter regex shards
+          # ([A-H]/[I-P]/[Q-Z]) also hung with no output: swift test
+          # block-buffers when piped, so a killed shard loses its log, and
+          # letter ranges miss top-level tests (identifier is
+          # CodaCoreTests.testName(), no suite initial). Instead enumerate
+          # identifiers with `swift test list`, split the sorted list into
+          # 3 contiguous chunks (exact cover, no overlap), filter each
+          # chunk by an anchored alternation of its exact identifiers,
+          # and run under a pty so output streams unbuffered.
+          def run(cmd, timeout):
+              master, slave = pty.openpty()
+              p = subprocess.Popen(cmd, stdout=slave, stderr=slave,
+                                   start_new_session=True, close_fds=True)
+              os.close(slave)
+              deadline = time.monotonic() + timeout
+              timed_out = False
+              while True:
+                  if time.monotonic() > deadline and p.poll() is None:
+                      timed_out = True
+                      os.killpg(p.pid, signal.SIGKILL)
+                  r, _, _ = select.select([master], [], [], 0.5)
+                  if master in r:
+                      try:
+                          data = os.read(master, 65536)
+                      except OSError:
+                          data = b""
+                      if data:
+                          sys.stdout.buffer.write(data)
+                          sys.stdout.buffer.flush()
+                          continue
+                  if p.poll() is not None:
+                      # Drain anything left, then finish.
+                      try:
+                          while True:
+                              data = os.read(master, 65536)
+                              if not data:
+                                  break
+                              sys.stdout.buffer.write(data)
+                      except OSError:
+                          pass
+                      sys.stdout.buffer.flush()
+                      break
+              os.close(master)
+              p.wait()
+              return 124 if timed_out else p.returncode
+          listing = subprocess.run(["swift", "test", "list"],
+                                   capture_output=True, text=True, timeout=600)
+          ids = sorted({line.strip() for line in listing.stdout.splitlines()
+                        if line.strip().startswith("CodaCoreTests.")
+                        and "LXWatchdogTests" not in line})
+          print(f"=== {len(ids)} test identifiers (LX watchdog excluded) ===", flush=True)
+          if not ids:
+              print("swift test list returned no identifiers", flush=True)
+              print(listing.stdout[-2000:], listing.stderr[-2000:], flush=True)
+              sys.exit(1)
+          chunks = [ids[i::3] for i in range(3)]
+          # Interleaving keeps alphabetical neighbours in different
+          # processes; chunks are disjoint and union to the full list.
+          assert sorted(sum(chunks, [])) == ids
           rc = 0
-          for shard in ["[A-H]", "[I-P]", "[Q-Z]"]:
-              print(f"=== Shard {shard} ===", flush=True)
-              p = subprocess.Popen(["swift", "test", "--no-parallel",
-                                    "--skip", "LXWatchdogTests",
-                                    "--filter", f"CodaCoreTests\\.{shard}"],
-                                   start_new_session=True)
-              try:
-                  r = p.wait(timeout=600)
-              except subprocess.TimeoutExpired:
-                  print(f"Shard {shard} timed out after 600s, killing process group", flush=True)
-                  os.killpg(p.pid, signal.SIGKILL)
-                  p.wait()
-                  r = 124
-              print(f"=== Shard {shard} exit: {r} ===", flush=True)
+          for n, chunk in enumerate(chunks, 1):
+              pattern = "^(" + "|".join(re.escape(i) for i in chunk) + ")$"
+              print(f"=== Shard {n}/3: {len(chunk)} tests, "
+                    f"{chunk[0]} .. {chunk[-1]} ===", flush=True)
+              r = run(["swift", "test", "--no-parallel",
+                       "--skip", "LXWatchdogTests",
+                       "--filter", pattern], timeout=600)
+              print(f"=== Shard {n}/3 exit: {r} ===", flush=True)
               if r != 0:
                   rc = r
           sys.exit(rc)
