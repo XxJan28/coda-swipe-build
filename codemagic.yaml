@@ -147,19 +147,18 @@ workflows:
         script: |
           set +e
           cd coda
-          echo "=== Main suite serial, 3 shards from swift test list (10 minute timeout each) ==="
+          echo "=== Main suite serial, suite-initial shards + top-level (10 minute timeout each) ==="
           python3 - <<'PY' 2>&1 | tee ../swift-test.log
           import os, pty, re, select, signal, subprocess, sys, time
-          # One process for all ~700 tests hangs deterministically after
-          # LyricsIdentityTests. The previous initial-letter regex shards
-          # ([A-H]/[I-P]/[Q-Z]) also hung with no output: swift test
-          # block-buffers when piped, so a killed shard loses its log, and
-          # letter ranges miss top-level tests (identifier is
-          # CodaCoreTests.testName(), no suite initial). Instead enumerate
-          # identifiers with `swift test list`, split the sorted list into
-          # 3 contiguous chunks (exact cover, no overlap), filter each
-          # chunk by an anchored alternation of its exact identifiers,
-          # and run under a pty so output streams unbuffered.
+          # One process for all ~700 tests hangs after LyricsIdentityTests.
+          # Shard by suite initial (A-H shard previously ran 330 tests for
+          # real); top-level tests (CodaCoreTests.testName(), lowercase
+          # initial, no suite) get their own shard so letter ranges cannot
+          # miss them. Anchored exact-identifier filters matched nothing
+          # and false-greened, so every shard is validated: exit 0 alone
+          # is not enough, a summary line with a plausible test count is
+          # required, otherwise the shard fails. Runs under a pty so
+          # output streams unbuffered in real time.
           def run(cmd, timeout):
               master, slave = pty.openpty()
               p = subprocess.Popen(cmd, stdout=slave, stderr=slave,
@@ -167,6 +166,7 @@ workflows:
               os.close(slave)
               deadline = time.monotonic() + timeout
               timed_out = False
+              chunks = []
               while True:
                   if time.monotonic() > deadline and p.poll() is None:
                       timed_out = True
@@ -178,16 +178,17 @@ workflows:
                       except OSError:
                           data = b""
                       if data:
+                          chunks.append(data)
                           sys.stdout.buffer.write(data)
                           sys.stdout.buffer.flush()
                           continue
                   if p.poll() is not None:
-                      # Drain anything left, then finish.
                       try:
                           while True:
                               data = os.read(master, 65536)
                               if not data:
                                   break
+                              chunks.append(data)
                               sys.stdout.buffer.write(data)
                       except OSError:
                           pass
@@ -195,30 +196,29 @@ workflows:
                       break
               os.close(master)
               p.wait()
-              return 124 if timed_out else p.returncode
-          listing = subprocess.run(["swift", "test", "list"],
-                                   capture_output=True, text=True, timeout=600)
-          ids = sorted({line.strip() for line in listing.stdout.splitlines()
-                        if line.strip().startswith("CodaCoreTests.")
-                        and "LXWatchdogTests" not in line})
-          print(f"=== {len(ids)} test identifiers (LX watchdog excluded) ===", flush=True)
-          if not ids:
-              print("swift test list returned no identifiers", flush=True)
-              print(listing.stdout[-2000:], listing.stderr[-2000:], flush=True)
-              sys.exit(1)
-          chunks = [ids[i::3] for i in range(3)]
-          # Interleaving keeps alphabetical neighbours in different
-          # processes; chunks are disjoint and union to the full list.
-          assert sorted(sum(chunks, [])) == ids
+              text = b"".join(chunks).decode("utf-8", "replace")
+              return (124 if timed_out else p.returncode), text
+          shards = [
+              ("A-H", r"CodaCoreTests\.[A-H]", 20),
+              ("I-P", r"CodaCoreTests\.[I-P]", 20),
+              ("Q-Z", r"CodaCoreTests\.[Q-Z]", 20),
+              ("top-level", r"CodaCoreTests\.[a-z][^/]*$", 1),
+          ]
           rc = 0
-          for n, chunk in enumerate(chunks, 1):
-              pattern = "^(" + "|".join(re.escape(i) for i in chunk) + ")$"
-              print(f"=== Shard {n}/3: {len(chunk)} tests, "
-                    f"{chunk[0]} .. {chunk[-1]} ===", flush=True)
-              r = run(["swift", "test", "--no-parallel",
-                       "--skip", "LXWatchdogTests",
-                       "--filter", pattern], timeout=600)
-              print(f"=== Shard {n}/3 exit: {r} ===", flush=True)
+          for name, pattern, min_tests in shards:
+              print(f"=== Shard {name}: filter {pattern} ===", flush=True)
+              r, text = run(["swift", "test", "--no-parallel",
+                             "--skip", "LXWatchdogTests",
+                             "--filter", pattern], timeout=600)
+              m = re.findall(r"Test run with (\d+) tests?", text)
+              count = int(m[-1]) if m else 0
+              print(f"=== Shard {name} exit: {r}, summary tests: {count} ===",
+                    flush=True)
+              if r == 0 and count < min_tests:
+                  print(f"=== Shard {name} FALSE GREEN: exit 0 but only "
+                        f"{count} tests in summary (need >= {min_tests}); "
+                        f"filter matched nothing, failing ===", flush=True)
+                  r = 1
               if r != 0:
                   rc = r
           sys.exit(rc)
