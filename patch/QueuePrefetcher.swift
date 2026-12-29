@@ -294,17 +294,27 @@ final class QueuePrefetcher {
     /// them instead of asking again. Songs already on the device are
     /// skipped; buffering holds new work as it holds the window.
     private func preResolve(_ tracks: [Track], request: QueuePrefetchRequest, ticket: Int) {
-        for track in tracks where !pendingDownloadTrackIDs.contains(track.id) && !isDownloaded(track.id) {
-            let task = Task { [weak self] in
+        // The window still names the song in hand first; the worker skips
+        // it through `visitedTrackIDs`, and pre-resolving must too — the
+        // current song's address is playback's, never the prefetcher's.
+        // One sequential task, in window order, so answers are asked for
+        // in the order the worker will need them.
+        let upcoming = tracks.filter {
+            $0.id != request.currentTrackID
+                && !pendingDownloadTrackIDs.contains($0.id) && !isDownloaded($0.id)
+        }
+        guard !upcoming.isEmpty else { return }
+        let task = Task { [weak self] in
+            for track in upcoming {
                 guard let self, self.isCurrent(ticket), !self.held else { return }
                 do {
-                    if try await self.cache.entry(for: track.id, goal: Self.goal(request.quality)) != nil { return }
-                } catch { return }
+                    if try await self.cache.entry(for: track.id, goal: Self.goal(request.quality)) != nil { continue }
+                } catch { continue }
                 guard self.isCurrent(ticket), !self.held else { return }
                 _ = try? await self.resolve(track, quality: request.quality)
             }
-            preResolveTasks.append(task)
         }
+        preResolveTasks.append(task)
     }
 
     /// Downloads one song into the cache. Returns its byte count, or nil when
