@@ -17,6 +17,15 @@ final class LXScriptRuntime: @unchecked Sendable {
     /// script declares for `musicUrl`.
     typealias Capabilities = [String: [String]]
 
+    /// Gate state for `withWatchdog`. Declared at type level because a
+    /// nested type cannot be declared inside a generic function.
+    private struct WatchdogState<T: Sendable> {
+        var done = false
+        var task: Task<Void, Never>?
+        var timer: DispatchWorkItem?
+        var continuation: CheckedContinuation<T, Error>?
+    }
+
     struct UpdateNotice: Sendable, Equatable {
         let log: String
         let url: URL?
@@ -89,20 +98,14 @@ final class LXScriptRuntime: @unchecked Sendable {
                                            onCancel: (@Sendable () -> Void)? = nil,
                                            operation: @escaping @Sendable () async throws -> T) async throws -> T {
         if Self.isPoisoned(name) { throw RuntimeError.scriptDisabled }
-        struct State {
-            var done = false
-            var task: Task<Void, Never>?
-            var timer: DispatchWorkItem?
-            var continuation: CheckedContinuation<T, Error>?
-        }
-        let gate = OSAllocatedUnfairLock(initialState: State())
+        let gate = OSAllocatedUnfairLock(initialState: WatchdogState<T>())
         // Exactly one of timeout / operation / cancellation claims the
         // gate and resumes; the others discard their result.
         func claim() -> (won: Bool, continuation: CheckedContinuation<T, Error>?) {
             gate.withLock { state in
-                if state.done { return (false, nil) }
+                if state.done { return (won: false, continuation: nil as CheckedContinuation<T, Error>?) }
                 state.done = true
-                return (true, state.continuation)
+                return (won: true, continuation: state.continuation)
             }
         }
         return try await withTaskCancellationHandler {
