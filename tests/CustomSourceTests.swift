@@ -570,6 +570,13 @@ struct LXCallCancellationTests {
         await #expect(throws: CancellationError.self) { try await first.value }
         #expect(try await second.value == "https://example.com/second")
         try await waitFor { runtime.activeNetworkTaskCount == 0 }
+        // Cancellation is not a timeout: the script must not be poisoned
+        // by fast track changes, and a later call still works (the
+        // cancelled call's late result cannot overwrite it).
+        #expect(!LXScriptRuntime.isPoisoned("cancel-one"))
+        #expect(try await runtime.musicURL(platform: "wy", quality: "128k",
+                                           musicInfo: ["url": fast.url.absoluteString, "tag": "third"])
+                == "https://example.com/third")
     }
 
     /// Cancellation that lands before the call is registered still wins:

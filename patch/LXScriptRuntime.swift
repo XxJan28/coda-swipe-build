@@ -80,35 +80,79 @@ final class LXScriptRuntime: @unchecked Sendable {
     }
     /// Races `operation` against an off-queue timer. On timeout the
     /// script is poisoned and `timeoutError` is thrown; the operation's
-    /// late result is discarded.
+    /// late result is discarded. Caller cancellation is forwarded to the
+    /// operation task (and `onCancel`, e.g. stopping the call's network
+    /// requests): it resumes once with `CancellationError`, never
+    /// poisons the script, and any late result is discarded so a stale
+    /// call cannot overwrite the track that replaced it.
     private func withWatchdog<T: Sendable>(timeout: TimeInterval, timeoutError: RuntimeError,
+                                           onCancel: (@Sendable () -> Void)? = nil,
                                            operation: @escaping @Sendable () async throws -> T) async throws -> T {
         if Self.isPoisoned(name) { throw RuntimeError.scriptDisabled }
-        let gate = OSAllocatedUnfairLock(initialState: false)
-        return try await withCheckedThrowingContinuation { continuation in
-            let timer = DispatchWorkItem { [weak self] in
-                let won = gate.withLock { done -> Bool in
-                    if done { return false }; done = true; return true
-                }
-                guard won else { return }
-                self?.poison()
-                continuation.resume(throwing: timeoutError)
+        struct State {
+            var done = false
+            var task: Task<Void, Never>?
+            var timer: DispatchWorkItem?
+            var continuation: CheckedContinuation<T, Error>?
+        }
+        let gate = OSAllocatedUnfairLock(initialState: State())
+        // Exactly one of timeout / operation / cancellation claims the
+        // gate and resumes; the others discard their result.
+        func claim() -> (won: Bool, continuation: CheckedContinuation<T, Error>?) {
+            gate.withLock { state in
+                if state.done { return (false, nil) }
+                state.done = true
+                return (true, state.continuation)
             }
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: timer)
-            Task {
-                do {
-                    let value = try await operation()
-                    let won = gate.withLock { done -> Bool in
-                        if done { return false }; done = true; return true
-                    }
-                    if won { timer.cancel(); continuation.resume(returning: value) }
-                } catch {
-                    let won = gate.withLock { done -> Bool in
-                        if done { return false }; done = true; return true
-                    }
-                    if won { timer.cancel(); continuation.resume(throwing: error) }
+        }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let cancelledEarly = gate.withLock { state -> Bool in
+                    state.continuation = continuation; return state.done
                 }
+                if cancelledEarly {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                let timer = DispatchWorkItem { [weak self] in
+                    let claimed = claim(); guard claimed.won, let continuation = claimed.continuation else { return }
+                    self?.poison()
+                    continuation.resume(throwing: timeoutError)
+                }
+                gate.withLock { $0.timer = timer }
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: timer)
+                let task = Task {
+                    do {
+                        let value = try await operation()
+                        let claimed = claim()
+                        if claimed.won, let continuation = claimed.continuation {
+                            gate.withLock { $0.timer }?.cancel()
+                            continuation.resume(returning: value)
+                        }
+                    } catch {
+                        let claimed = claim()
+                        if claimed.won, let continuation = claimed.continuation {
+                            gate.withLock { $0.timer }?.cancel()
+                            continuation.resume(throwing: error)
+                        }
+                    }
+                }
+                // Cancellation may have claimed the gate before the task
+                // existed; stop it immediately instead of letting it
+                // run to completion.
+                let alreadyDone = gate.withLock { state -> Bool in
+                    state.task = task; return state.done
+                }
+                if alreadyDone { task.cancel(); timer.cancel() }
             }
+        } onCancel: {
+            let claimed = claim(); guard claimed.won else { return }
+            gate.withLock { $0.timer }?.cancel()
+            gate.withLock { $0.task }?.cancel()
+            onCancel?()
+            // If the continuation was not stored yet, storing it sees
+            // the claimed gate and resumes with CancellationError.
+            claimed.continuation?.resume(throwing: CancellationError())
         }
     }
 
@@ -193,7 +237,8 @@ final class LXScriptRuntime: @unchecked Sendable {
     }
 
     func musicURL(id: String, platform: String, quality: String, musicInfo: [String: Any]) async throws -> String {
-        try await withWatchdog(timeout: Self.callTimeout + 2, timeoutError: .requestTimedOut) { [self] in
+        try await withWatchdog(timeout: Self.callTimeout + 2, timeoutError: .requestTimedOut,
+                               onCancel: { [weak self] in self?.cancelCall(id) }) { [self] in
             try await musicURLOnQueue(id: id, platform: platform, quality: quality, musicInfo: musicInfo)
         }
     }
