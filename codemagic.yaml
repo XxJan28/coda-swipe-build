@@ -147,18 +147,32 @@ workflows:
         script: |
           set +e
           cd coda
-          echo "=== Main suite serial (20 minute timeout) ==="
+          echo "=== Main suite serial, 3 shards by suite name (10 minute timeout each) ==="
           python3 - <<'PY' 2>&1 | tee ../swift-test.log
           import os, signal, subprocess, sys
-          p = subprocess.Popen(["swift", "test", "--no-parallel", "--skip", "LXWatchdogTests"],
-                               start_new_session=True)
-          try:
-              sys.exit(p.wait(timeout=1200))
-          except subprocess.TimeoutExpired:
-              print("Main suite timed out after 1200s, killing process group", flush=True)
-              os.killpg(p.pid, signal.SIGKILL)
-              p.wait()
-              sys.exit(124)
+          # One process for all ~700 tests hangs deterministically after
+          # LyricsIdentityTests (~375 tests in, next test never starts),
+          # consistent with cooperative-pool exhaustion from leaked blocked
+          # tasks in earlier suites. Shard by suite-type initial so every
+          # test still runs, each shard in a fresh process.
+          rc = 0
+          for shard in ["[A-H]", "[I-P]", "[Q-Z]"]:
+              print(f"=== Shard {shard} ===", flush=True)
+              p = subprocess.Popen(["swift", "test", "--no-parallel",
+                                    "--skip", "LXWatchdogTests",
+                                    "--filter", f"CodaCoreTests\\.{shard}"],
+                                   start_new_session=True)
+              try:
+                  r = p.wait(timeout=600)
+              except subprocess.TimeoutExpired:
+                  print(f"Shard {shard} timed out after 600s, killing process group", flush=True)
+                  os.killpg(p.pid, signal.SIGKILL)
+                  p.wait()
+                  r = 124
+              print(f"=== Shard {shard} exit: {r} ===", flush=True)
+              if r != 0:
+                  rc = r
+          sys.exit(rc)
           PY
           MAIN_RC=${PIPESTATUS[0]}
           echo "=== LX watchdog suite alone (10 minute timeout) ==="
