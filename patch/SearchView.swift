@@ -68,7 +68,13 @@ final class SearchViewModel: ObservableObject {
     private let search: Loader
     private let supports: @MainActor (MusicServiceFeature) -> Bool
 
-    init(query: String, supports: @escaping @MainActor (MusicServiceFeature) -> Bool = { MusicProviderContext.shared.current.supports($0) },
+    // An unserved platform has no descriptor to gate on: let the loader
+    // answer (it throws unsupported in the app) instead of silently
+    // returning an empty 综合 page.
+    init(query: String, supports: @escaping @MainActor (MusicServiceFeature) -> Bool = {
+             let provider = MusicProviderContext.shared.current
+             return !provider.isAvailable || provider.supports($0)
+         },
          search: @escaping Loader = { try await MusicLibrary.search($0, type: $1, limit: $2, offset: $3) }) {
         self.query = query
         self.supports = supports
