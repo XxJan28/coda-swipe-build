@@ -551,7 +551,10 @@ struct LXCallCancellationTests {
     @Test func cancellingOneCallStopsOnlyItsOwnRequests() async throws {
         let fixture = try OfflineAudioFixture()
         let slow = try await AudioFixtureServer(fixture: fixture, mode: .ranges, delay: 0.3)
-        let fast = try await AudioFixtureServer(fixture: fixture, mode: .ranges)
+        // Both delayed: an undelayed fast call can finish before the poll
+        // below ever sees two in flight, so the condition is unreachable
+        // and the slow call completes uncancelled.
+        let fast = try await AudioFixtureServer(fixture: fixture, mode: .ranges, delay: 0.3)
         defer { slow.stop(); fast.stop() }
         let runtime = LXScriptRuntime(name: "cancel-one")
         defer { runtime.close() }
