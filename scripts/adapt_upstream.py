@@ -284,34 +284,17 @@ adapt(
     /// discards this one's chunks. Returns the complete page.
     private func loadDetailChunked(generation: Int, scope: String?) async throws -> PlaylistDetailPage {
         if let detailLoader {
-            // Injected loader first: its data and privileges are the
-            // response. Tracks arrive registered; publish ~100 at a time
-            // (order/total unchanged, stale generations discarded), then
-            // return the page untouched so the caller merges privileges
-            // exactly once. Empty data publishes nothing and never traps.
+            // Injected loader: return its page untouched. The caller owns
+            // validation (truncated membership), recommendation/removal
+            // filtering, privileges merge and remaining-pages loading;
+            // publishing detail/tracks here first corrupted all three
+            // (PlaylistLoadingTests truncated/interrupted/refresh).
+            // Tracks arrive registered, so no chunk registration needed.
             let response = try await detailLoader(playlistID)
             guard valid(generation, scope: scope) else { throw CancellationError() }
-            detail = response.playlist
-            chunkGeneration += 1
-            let chunk = chunkGeneration
             chunkState = nil
-            injectedChunkState = ChunkedRegistration(songs: response.playlist.tracks)
-            pendingGeneration = generation
+            injectedChunkState = nil
             chunkError = nil
-            isLoading = false
-            isLoadingMore = response.playlist.tracks.count > 100
-            while let state = injectedChunkState, !state.isComplete {
-                guard valid(generation, scope: scope), chunk == chunkGeneration else { break }
-                var next = state
-                try next.registerNext { $0 }
-                guard chunk == chunkGeneration else { break }
-                injectedChunkState = next
-                tracks = next.registered
-                if !next.isComplete {
-                    try? await Task.sleep(for: .milliseconds(16))
-                }
-            }
-            if chunk == chunkGeneration { isLoadingMore = false }
             return response
         }
         let (summary, content) = try await MusicLibrary.playlistContent(id: playlistID)
