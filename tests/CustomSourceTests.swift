@@ -108,6 +108,10 @@ struct CustomSourceTests {
         #expect(CustomSourcePin.tokenTitle("sky") == "全景声（沉浸环绕声）")
         #expect(CustomSourcePin.tokenTitle("24bit") == "Hi-Res（24bit）")
         #expect(LXQualityToken.unknown(["128k", "dolby", "jymaster"]) == ["dolby"])
+        // Token + alias + repeats declared together: one spoken word per
+        // canonical token, never a duplicate-key trap.
+        #expect(LXQualityToken.spoken(["128k", "128k", "flac24bit", "24bit", "master", "jymaster"])
+                == ["128k": "128k", "flac24bit": "flac24bit", "master": "master"])
     }
 
     /// A script's platform under its own key (qsvip) serves as Qishui, asked

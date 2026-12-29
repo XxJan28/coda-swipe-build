@@ -502,3 +502,28 @@ adapt("coda/Tests/CodaCoreTests/NeteaseCDNHostTests.swift", [(
     "#expect(requests.allSatisfy { !$0.allowsExpensiveNetworkAccess && !$0.allowsConstrainedNetworkAccess })",
     "#expect(requests.allSatisfy { $0.allowsExpensiveNetworkAccess && !$0.allowsConstrainedNetworkAccess })",
 )])
+
+# Remaining assembled-tree uniqueKeysWithValues with data-driven keys:
+# a script declaring both a token and its alias, persisted lyric checks
+# whose raw values collide, or repeated timed indices must not trap.
+# First wins in each case.
+adapt("coda/Sources/Coda/Core/Player/AudioSources/CustomSource/LXQualityToken.swift", [(
+    "        Dictionary(uniqueKeysWithValues: effective(declared).map { (named($0)!.canonical, $0) })",
+    "        Dictionary(effective(declared).map { (named($0)!.canonical, $0) }, uniquingKeysWith: { first, _ in first })",
+)])
+adapt("coda/Sources/Coda/Core/Storage/OfflineMetadataStore.swift", [(
+    "        self.checks = Dictionary(uniqueKeysWithValues: checks.map { ($0.key.rawValue, $0.value) })",
+    "        self.checks = Dictionary(checks.map { ($0.key.rawValue, $0.value) }, uniquingKeysWith: { first, _ in first })",
+)])
+adapt("coda/Sources/Coda/Core/Player/Lyrics/TimedLyricTextBuilder.swift", [(
+    """            let characterPositions = Dictionary(
+                uniqueKeysWithValues: timedIndices.enumerated().map {
+                    ($0.element, $0.offset)
+                }
+            )""",
+    """            let characterPositions = Dictionary(
+                timedIndices.enumerated().map {
+                    ($0.element, $0.offset)
+                }, uniquingKeysWith: { first, _ in first }
+            )""",
+)])
