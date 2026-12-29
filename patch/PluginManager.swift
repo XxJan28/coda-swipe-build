@@ -801,7 +801,7 @@ final class PluginManager: ObservableObject {
             items[plugin.id] = SyncedPlugin(package: .init(
                 version: plugin.manifest.version, digest: plugin.digest, origin: plugin.origin,
                 approved: plugin.isApproved || awaitingApproval[plugin.id] == plugin.digest,
-                states: Dictionary(uniqueKeysWithValues: own)))
+                states: Dictionary(own, uniquingKeysWith: { first, _ in first })))
         }
         for index in indexes { items[SyncedPlugin.indexID(index.url)] = SyncedPlugin(index: index.url) }
         return items
