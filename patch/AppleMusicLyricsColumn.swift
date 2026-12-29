@@ -572,10 +572,10 @@ private struct LyricScrollMovement {
     ) {
         self.origin = origin
         self.destination = destination
-        self.rows = Dictionary(uniqueKeysWithValues: rows.enumerated().map { order, index in
+        self.rows = Dictionary(rows.enumerated().map { order, index in
             let delay = Double(max(order - 1, 0)) * delayStep
             return (index, Row(initialOffset: initialOffset(index), lag: min(delay / spring.duration, 0.8)))
-        })
+        }, uniquingKeysWith: { first, _ in first })
         let fullDuration = spring.duration + Double(max(rows.count - 2, 0)) * delayStep
         let duration = min(fullDuration, maximumDuration ?? fullDuration)
         self.duration = duration

@@ -461,3 +461,37 @@ adapt(
         ),
     ],
 )
+
+# Duplicate-key guards: untrusted/persisted data must never trap.
+# Download jobs: keep last; catalog jobs themselves untouched.
+# Explore/picker states and desktop lyric rows: first wins; lyric lines
+# themselves are never dropped from the list.
+adapt("coda/Sources/Coda/Core/Storage/DownloadManager.swift", [(
+    """        let completedAtStart = Dictionary(uniqueKeysWithValues: catalog.jobs.filter {
+            $0.status == .complete
+        }.map { ($0.id, (assetID: $0.assetID, attempt: $0.attempt)) })""",
+    """        let completedAtStart = Dictionary(catalog.jobs.filter {
+            $0.status == .complete
+        }.map { ($0.id, (assetID: $0.assetID, attempt: $0.attempt)) },
+            uniquingKeysWith: { _, last in last })""",
+)])
+adapt("coda/Sources/Coda/Features/Explore/AggregateExplore.swift", [(
+    "            states = Dictionary(uniqueKeysWithValues: keys.map { ($0, State()) })",
+    "            states = Dictionary(keys.map { ($0, State()) }, uniquingKeysWith: { first, _ in first })",
+)])
+adapt("coda/Sources/Coda/Features/Player/PlaybackSourcePicker.swift", [(
+    "        platforms = Dictionary(uniqueKeysWithValues: ids.map { ($0, PlatformState.loading) })",
+    "        platforms = Dictionary(ids.map { ($0, PlatformState.loading) }, uniquingKeysWith: { first, _ in first })",
+)])
+adapt("coda/Sources/Coda/Features/Player/DesktopLyricScrollTransition.swift", [
+    ("        let initialY = Dictionary(uniqueKeysWithValues: positions)",
+     "        let initialY = Dictionary(positions, uniquingKeysWith: { first, _ in first })"),
+    ("""        rows = Dictionary(uniqueKeysWithValues: plan.map { index, offset, delay in
+            (index, Row(initialOffset: offset, delay: delay * scale, spring: spring,
+                        settlingDuration: settling * scale, timeScale: 1 / scale, startedAt: date))
+        })""",
+     """        rows = Dictionary(plan.map { index, offset, delay in
+            (index, Row(initialOffset: offset, delay: delay * scale, spring: spring,
+                        settlingDuration: settling * scale, timeScale: 1 / scale, startedAt: date))
+        }, uniquingKeysWith: { first, _ in first })"""),
+])
